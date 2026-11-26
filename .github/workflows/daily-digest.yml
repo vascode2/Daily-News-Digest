@@ -77,6 +77,7 @@ jobs:
           YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
           YOUTUBE_PROXY: ${{ secrets.YOUTUBE_PROXY }}   # Optional residential/mobile proxy to bypass YouTube's datacenter-IP caption block
           DIGEST_TIMEZONE: America/New_York   # User in EST/EDT
+          DIGEST_CHANNEL_SOURCE: rss   # yt-dlp channel listing returns null upload_dates from GitHub runners (since 2026-11-14)
         run: npm run collect
 
       - name: Summarize via Gemini
