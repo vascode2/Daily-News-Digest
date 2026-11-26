@@ -49,6 +49,8 @@ fs.mkdirSync(outputDir, { recursive: true });
 const now = new Date();
 const displayTz = process.env.DIGEST_TIMEZONE || undefined;
 const timeStr = formatGeneratedTime(now, displayTz);
+// Daily digests are titled with the publish date (today), not the collected day.
+const todayStr = now.toLocaleDateString('en-CA', { timeZone: displayTz });
 const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : {};
 const summaries = fs.readFileSync(summariesFile, 'utf8');
 const compareMethod = (process.env.DIGEST_COMPARE_METHOD || '').trim();
@@ -87,7 +89,7 @@ const titleHeading = isChannel
   ? `# 📺 Channel News Digest — @${channelHandle} (${formatDateKo(endStr)})`
   : isRange
     ? `# 📰 Weekly News Digest — ${formatDateKo(startStr)} ~ ${formatDateKo(endStr)}`
-    : `# 📰 News Digest — ${formatDateKo(endStr)}`;
+    : `# 📰 News Digest — ${formatDateKo(todayStr)}`;
 
 const header = `${titleHeading}
 
@@ -138,7 +140,7 @@ if (videoCount === 0) {
       ? `📺 Channel News Digest: @${channelHandle} (${endStr})`
       : isRange
         ? `📰 Weekly News Digest ${startStr} ~ ${endStr}`
-        : `📰 ${endStr}`;
+        : `📰 ${todayStr}`;
 
     // De-dup: archive any existing child page(s) with the same title so re-runs
     // don't pile up duplicate date pages.
