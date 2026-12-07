@@ -92,11 +92,13 @@ function buildMessages(state) {
   const key = state?.key || 'unknown';
   const warnings = Array.isArray(state?.warnings) ? state.warnings : [];
   const errors = Array.isArray(state?.errors) ? state.errors : [];
-  const failed = jobStatus === 'failure' || jobStatus === 'cancelled';
+  if (jobStatus === 'cancelled' && warnings.length === 0 && errors.length === 0) {
+    return messages;
+  }
+  const failed = jobStatus === 'failure';
 
   if (failed) {
     const lines = [`🚨 ${digestName} 실행 실패 (${key})`];
-    if (jobStatus === 'cancelled') lines.push('실행이 취소되었습니다.');
     if (errors.length > 0) {
       lines.push('', '모델 오류:', ...formatList(errors, 5));
     }

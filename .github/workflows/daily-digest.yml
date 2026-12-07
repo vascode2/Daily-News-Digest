@@ -21,7 +21,7 @@ permissions:
   contents: write  # output/ 커밋 권한
 
 concurrency:
-  group: daily-digest-${{ github.ref }}
+  group: daily-digest-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -135,7 +135,7 @@ jobs:
           echo "Push failed after 3 retries"; exit 1
 
       - name: Notify Telegram
-        if: always()
+        if: always() && github.event_name != 'push'
         continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
