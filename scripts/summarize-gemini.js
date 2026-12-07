@@ -22,11 +22,14 @@ const fallbackModels = (process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.7-flash,
 const modelsToTry = [...new Set([requestedModel, ...fallbackModels])];
 
 const COPILOT_ENDPOINT = 'https://api.githubcopilot.com';
+// Gemini models spend a large share of the budget on reasoning tokens; 2048
+// truncates their digest blocks. 8192 leaves room for reasoning + the answer.
+const copilotMaxTokens = Math.max(1024, parseInt(process.env.COPILOT_MAX_TOKENS || '8192', 10));
 
 function getCopilotConfig() {
   const token = process.env.COPILOT_API_TOKEN || process.env.GH_TOKEN;
   if (!token) return null;
-  const models = (process.env.COPILOT_MODEL || 'claude-haiku-5.5,claude-sonnet-5.5,gpt-4o-mini')
+  const models = (process.env.COPILOT_MODEL || 'gemini-4-hydrogen,gemini-3.8-flash,claude-sonnet-5.5,claude-haiku-5.5')
     .split(',')
     .map(modelName => modelName.trim())
     .filter(Boolean);
@@ -40,6 +43,7 @@ async function callCopilotText(model, prompt, token, requestTimeoutMs) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${token}`,
       'Accept': 'application/json',
+      'Copilot-Integration-Id': 'vscode-chat',
       'Editor-Version': 'vscode/1.99.0',
       'Editor-Plugin-Version': 'copilot-chat/1.250.0'
     },
@@ -49,7 +53,7 @@ async function callCopilotText(model, prompt, token, requestTimeoutMs) {
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.2,
       top_p: 0.8,
-      max_tokens: 4096
+      max_tokens: copilotMaxTokens
     })
   });
   if (!res.ok) {
@@ -61,7 +65,13 @@ async function callCopilotText(model, prompt, token, requestTimeoutMs) {
     throw error;
   }
   const data = await res.json();
-  const text = data?.choices?.[0]?.message?.content?.trim();
+  const choice = data?.choices?.[0];
+  const text = choice?.message?.content?.trim();
+  if (choice?.finish_reason === 'length') {
+    const error = new Error(`Copilot response truncated (finish_reason=length, max_tokens=${copilotMaxTokens}).`);
+    error.truncated = true;
+    throw error;
+  }
   if (!text) throw new Error(`Copilot response did not contain text: ${JSON.stringify(data).slice(0, 1000)}`);
   return text;
 }
@@ -98,6 +108,10 @@ async function callCopilotTextWithFallback(prompt, timeoutMs, label) {
           status: err.status,
           message: err.message
         });
+        if (err.truncated) {
+          console.warn(`Copilot response truncated for ${model}; trying next model.`);
+          break;
+        }
         if (err.status === 404 || err.status === 429 || err.status >= 500 ||
             (err.status === 400 && /unsupported_api_for_model|model_not_supported/i.test(err.body || err.message))) {
           console.warn(`Copilot model unavailable, trying next: ${model} (${err.message.slice(0, 160)})`);

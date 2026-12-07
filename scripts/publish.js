@@ -51,6 +51,7 @@ const displayTz = process.env.DIGEST_TIMEZONE || undefined;
 const timeStr = formatGeneratedTime(now, displayTz);
 // Daily digests are titled with the publish date (today), not the collected day.
 const todayStr = now.toLocaleDateString('en-CA', { timeZone: displayTz });
+const generatedAt = `${todayStr} ${timeStr}`;
 const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : {};
 const summaries = fs.readFileSync(summariesFile, 'utf8');
 const compareMethod = (process.env.DIGEST_COMPARE_METHOD || '').trim();
@@ -93,7 +94,7 @@ const titleHeading = isChannel
 
 const header = `${titleHeading}
 
-> 생성: ${timeStr} | 채널: ${channelCount}개 | 영상: ${videoCount}개${statsLine}
+> 생성: ${generatedAt} | 채널: ${channelCount}개 | 영상: ${videoCount}개${statsLine}
 ${compareMethod ? `> 비교 방식: ${compareMethod}\n` : ''}
 
 ---
@@ -143,13 +144,20 @@ if (videoCount === 0) {
         : `📰 ${todayStr}`;
 
     // De-dup: archive any existing child page(s) with the same title so re-runs
-    // don't pile up duplicate date pages.
+    // don't pile up duplicate date pages. The video-date title is also removed
+    // once, so the first run after switching to publication-date titles cleans
+    // up the old page instead of leaving both versions in Notion.
+    const dedupeTitles = new Set([notionTitle]);
+    if (!isChannel && !isRange && endStr !== todayStr) {
+      dedupeTitles.add(`📰 ${endStr}`);
+    }
     try {
       const children = await listChildBlocks(notionPageId, notionToken);
-      const dupes = children.filter(b => b.type === 'child_page' && childPageTitle(b) === notionTitle);
+      const dupes = children.filter(b => b.type === 'child_page' && dedupeTitles.has(childPageTitle(b)));
       for (const dup of dupes) {
+        const dupTitle = childPageTitle(dup);
         await archiveBlock(dup.id, notionToken);
-        console.log(`   🗑️  Archived existing page "${notionTitle}"`);
+        console.log(`   🗑️  Archived existing page "${dupTitle}"`);
       }
     } catch (err) {
       console.log(`   ⚠️  Dedup skipped: ${err.message}`);
@@ -174,7 +182,7 @@ if (videoCount === 0) {
 
 if (fs.existsSync(tmpDir)) {
   fs.readdirSync(tmpDir)
-    .filter(f => f.includes(key))
+    .filter(f => f.includes(key) && !f.startsWith('notify-'))
     .forEach(f => fs.unlinkSync(path.join(tmpDir, f)));
   console.log('🧹 Cleaned tmp files');
 }

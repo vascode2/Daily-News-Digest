@@ -32,6 +32,7 @@ Global filtering through [config/keywords.txt](config/keywords.txt) is still ava
 - When transcript timing data is available, key summary bullets include inline timestamp links like `[[02:02](https://www.youtube.com/watch?v=VIDEO_ID&t=122)]`.
 - When transcript timing data is available, the main summary body must include at least 3 inline timestamp links. The separate `주요 타임라인` section is optional and usually omitted.
 - When a video has only a description and no transcript segments, the digest does not invent timestamps.
+- Daily digest titles use the publish date (the day the run produced them); the `output/YYYY-MM-DD.md` filename stays keyed to the video date.
 
 ## Daily Automation
 
@@ -69,8 +70,9 @@ Manual workflows are also available:
 
    | Name | Default |
    | --- | --- |
-   | `COPILOT_MODEL` | `claude-haiku-5.5,claude-sonnet-5.5,gpt-4o-mini` — Copilot chain tried in order before Gemini |
-   | `GEMINI_MODEL` | `gemini-3.5-flash` preferred; falls back to `gemini-2.5-flash` → `gemini-2.5-flash-lite` → `gemini-2.0-flash` if unavailable |
+   | `COPILOT_MODEL` | `gemini-4-hydrogen,gemini-3.8-flash,claude-sonnet-5.5,claude-haiku-5.5` — Copilot chain tried in order before Gemini |
+   | `COPILOT_MAX_TOKENS` | `8192` — Copilot output budget (reasoning + answer); truncated responses are rejected |
+   | `GEMINI_MODEL` | `gemini-3.5-flash` preferred; falls back to `gemini-3.7-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-2.5-flash` → `gemini-2.5-flash-lite` → `gemini-2.0-flash` if unavailable |
 
    Override the chain via `GEMINI_FALLBACK_MODELS` (comma-separated). Summarization uses the Copilot chain first when `COPILOT_API_TOKEN` is set, then Gemini (`npm run summarize` needs Copilot token or `GEMINI_API_KEY`).
 

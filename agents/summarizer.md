@@ -1,7 +1,7 @@
-# Summarizer Guidance (Gemini)
+# Summarizer Guidance (Copilot Gemini first, Gemini API fallback)
 
 ## Role
-When triggered by "어제 거 요약해 줘" or similar, `scripts/summarize-gemini.js` sends the raw video data and these rules to Gemini, then writes summaries.
+When triggered by "어제 거 요약해 줘" or similar, `scripts/summarize-gemini.js` sends the raw video data and these rules to the summarizer model (Copilot Gemini chain first, Gemini API fallback), then writes summaries.
 
 ## Inputs
 - `tmp/raw-YYYY-MM-DD.json` — collected video data
@@ -9,7 +9,7 @@ When triggered by "어제 거 요약해 줘" or similar, `scripts/summarize-gemi
 - `config/keywords.txt` — optional keyword filter (already applied at collect stage)
 
 ## Output
-- `tmp/summaries-YYYY-MM-DD.md` — markdown file Gemini writes directly
+- `tmp/summaries-YYYY-MM-DD.md` — markdown file the summarizer model writes directly
 
 ## Audience & Tone
 The user wants a concise Korean morning briefing for general news with a light economy/markets tilt.
