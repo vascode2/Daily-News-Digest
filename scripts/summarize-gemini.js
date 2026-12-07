@@ -6,6 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { initNotifyState, recordFailure, flushNotifyState, finishNotifyState } from './notify-state.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -71,12 +72,13 @@ async function callCopilotText(model, prompt, token, requestTimeoutMs) {
  * unsupported-model 400 variant. Returns null if no provider configured or
  * the whole chain fails.
  */
-async function callCopilotTextWithFallback(prompt, timeoutMs) {
+async function callCopilotTextWithFallback(prompt, timeoutMs, label) {
   const copilot = getCopilotConfig();
   if (!copilot) return null;
 
   const errors = [];
-  for (const model of copilot.models) {
+  for (let modelIndex = 0; modelIndex < copilot.models.length; modelIndex++) {
+    const model = copilot.models[modelIndex];
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const text = await callCopilotText(model, prompt, copilot.token, timeoutMs);
@@ -90,6 +92,12 @@ async function callCopilotTextWithFallback(prompt, timeoutMs) {
           await new Promise(resolve => setTimeout(resolve, waitMs));
           continue;
         }
+        recordFailure(label, {
+          model: `copilot/${model}`,
+          attempt: modelIndex + 1,
+          status: err.status,
+          message: err.message
+        });
         if (err.status === 404 || err.status === 429 || err.status >= 500 ||
             (err.status === 400 && /unsupported_api_for_model|model_not_supported/i.test(err.body || err.message))) {
           console.warn(`Copilot model unavailable, trying next: ${model} (${err.message.slice(0, 160)})`);
@@ -117,6 +125,7 @@ if (!rawFile) {
 
 const key = path.basename(rawFile).replace(/^raw-/, '').replace(/\.json$/, '');
 const outputFile = path.join(tmpDir, `summaries-${key}.md`);
+initNotifyState(key);
 const rawJson = fs.readFileSync(rawFile, 'utf8');
 const rawItems = JSON.parse(rawJson);
 const format = fs.readFileSync(path.join(ROOT, 'config', 'format.md'), 'utf8');
@@ -145,7 +154,10 @@ for (let i = 0; i < enrichedRawItems.length; i++) {
   console.log(`Summarizing video ${i + 1}/${enrichedRawItems.length}: ${video.title || video.videoId}`);
   const summary = await summarizeVideo(video, i + 1, enrichedRawItems.length);
   videoSummaries.push({ video, summary });
+  flushNotifyState();
 }
+
+finishNotifyState();
 
 const markdown = assembleDigest(title, videoSummaries);
 
@@ -154,6 +166,7 @@ console.log(`Saved: ${outputFile}`);
 
 async function summarizeVideo(video, index, total) {
   const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
+  const label = video.title || video.videoId;
 
   const prompt = `You are writing one Korean YouTube video summary for a morning news digest.
 
@@ -193,7 +206,7 @@ ${JSON.stringify(video, null, 2)}`;
 
   let markdown;
   try {
-    markdown = normalizeVideoMarkdown(cleanMarkdown(await callGeminiTextWithFallback(prompt)), video);
+    markdown = normalizeVideoMarkdown(cleanMarkdown(await callGeminiTextWithFallback(prompt, label)), video);
 
     if (hasResolvableTeaserPlaceholder(markdown)) {
       console.log(`Retrying teaser resolution for: ${video.title || video.videoId}`);
@@ -202,11 +215,12 @@ ${JSON.stringify(video, null, 2)}`;
 Previous markdown still contained unresolved teaser wording such as 이 주식, 이 종목, or 이 섹터:
 ${markdown}
 
-Rewrite the same markdown, preserving the required format, but replace every unresolved teaser phrase with the actual named stock/company/sector from the video JSON. If the video never reveals it, write "영상에서 구체명은 공개하지 않음".`);
+Rewrite the same markdown, preserving the required format, but replace every unresolved teaser phrase with the actual named stock/company/sector from the video JSON. If the video never reveals it, write "영상에서 구체명은 공개하지 않음".`, label);
       markdown = normalizeVideoMarkdown(cleanMarkdown(retryText), video);
     }
   } catch (err) {
     console.warn(`Gemini summary fallback for ${video.videoId}: ${err.message}`);
+    recordFailure(label, { model: 'all', attempt: 99, message: err.message });
     markdown = buildFallbackVideoMarkdown(video);
   }
 
@@ -423,8 +437,8 @@ async function callGeminiWithFallback(text) {
   throw new Error(`No configured Gemini model worked. Tried: ${modelsToTry.join(', ')}\n${errors.join('\n')}`);
 }
 
-async function callGeminiTextWithFallback(text) {
-  const copilotText = await callCopilotTextWithFallback(text, geminiRequestTimeoutMs);
+async function callGeminiTextWithFallback(text, label) {
+  const copilotText = await callCopilotTextWithFallback(text, geminiRequestTimeoutMs, label);
   if (copilotText !== null) return copilotText;
 
   const errors = [];
@@ -438,6 +452,12 @@ async function callGeminiTextWithFallback(text) {
       return responseText;
     } catch (err) {
       errors.push(`${model}: ${err.message}`);
+      recordFailure(label, {
+        model: `gemini/${model}`,
+        attempt: 3,
+        status: err.status,
+        message: err.message
+      });
       if (!isRetryableGeminiTextError(err)) throw err;
       console.warn(`Gemini text response failed, trying fallback: ${model} (${err.message.slice(0, 160)})`);
     }
