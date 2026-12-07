@@ -24,6 +24,7 @@ const chatId = process.env.TELEGRAM_CHAT_ID;
 const threadId = process.env.TELEGRAM_MESSAGE_THREAD_ID;
 const jobStatus = process.env.JOB_STATUS || 'unknown';
 const runUrl = process.env.RUN_URL || '';
+const digestName = process.env.DIGEST_NAME || 'Digest';
 const dryRun = process.argv.includes('--dry-run');
 const testMode = process.argv.includes('--test');
 
@@ -94,7 +95,7 @@ function buildMessages(state) {
   const failed = jobStatus === 'failure' || jobStatus === 'cancelled';
 
   if (failed) {
-    const lines = [`🚨 YouTube Digest 실행 실패 (${key})`];
+    const lines = [`🚨 ${digestName} 실행 실패 (${key})`];
     if (jobStatus === 'cancelled') lines.push('실행이 취소되었습니다.');
     if (errors.length > 0) {
       lines.push('', '모델 오류:', ...formatList(errors, 5));
@@ -109,7 +110,7 @@ function buildMessages(state) {
 
   if (warnings.length > 0) {
     messages.push([
-      `⚠️ YouTube Digest 모델 경고 (${key})`,
+      `⚠️ ${digestName} 모델 경고 (${key})`,
       '첫 번째 모델이 실패해 fallback으로 진행했습니다.',
       ...formatList(warnings),
       runUrl ? `실행 로그: ${runUrl}` : ''
@@ -118,7 +119,7 @@ function buildMessages(state) {
 
   if (errors.length > 0) {
     messages.push([
-      `❌ YouTube Digest 모델 오류 (${key})`,
+      `❌ ${digestName} 모델 오류 (${key})`,
       state?.fallback === 'gemini-api'
         ? '일부 영상은 Copilot 체인 전체가 실패해 Gemini API fallback으로 진행했습니다.'
         : '두 번째 모델도 실패했습니다. 이후 fallback 결과를 확인하세요.',
