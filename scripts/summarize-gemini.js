@@ -181,14 +181,23 @@ console.log(`Saved: ${outputFile}`);
 async function summarizeVideo(video, index, total) {
   const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
   const label = video.title || video.videoId;
+  const spokenLanguage = detectSpokenLanguage(video);
+  const spokenLanguageLabel = spokenLanguage === 'en' ? 'English' : spokenLanguage === 'ko' ? 'Korean' : 'non-Korean/non-English';
 
   const prompt = `You are writing one Korean YouTube video summary for a morning news digest.
 
 This is video ${index} of ${total}. Focus only on this video. Do not summarize other videos.
 
+TITLE LANGUAGE (mandatory; decide silently and never print this reasoning):
+- Spoken-language hint: ${spokenLanguageLabel}.
+- If the video is spoken in English: keep the original English title exactly. Do not translate it.
+- If the video is spoken in Korean or any other language: write a natural Korean title. If the raw title is English or mixed, translate it into Korean; keep brand/product names.
+- The raw JSON title may be a YouTube auto-translation. Never copy an English raw title for a Korean-spoken video.
+- Examples: Korean-spoken video with raw title "The 3 things every parent should know" → Korean title. English-spoken video with the same raw title → keep it in English.
+
 Output requirements:
 - Return markdown only. No code fence. No explanations.
-- Start with exactly one h2 video heading: ## [한국어 영상 제목](${videoUrl})
+- Start with exactly one h2 video heading: ## [TITLE_FROM_TITLE_LANGUAGE_RULE](${videoUrl})
 - Immediately after the h2 heading, write EVERY video's first section as the literal line **한 줄 인사이트** (bold marker included, exact text, nothing else on that line), followed by one 💡-prefixed sentence insight. NEVER write the insight sentence directly under the h2 without the **한 줄 인사이트** line — the bold section label is mandatory for all videos, same as the **핵심 요약** label.
 - The first sentence after **핵심 요약** must NOT restate the video title. Start with the speaker, issue, claim, or data point instead.
 - Section labels **한 줄 인사이트** and **핵심 요약** are non-negotiable required literal lines in every video summary, even when detail is limited.
@@ -232,6 +241,7 @@ ${markdown}
 Rewrite the same markdown, preserving the required format, but replace every unresolved teaser phrase with the actual named stock/company/sector from the video JSON. If the video never reveals it, write "영상에서 구체명은 공개하지 않음".`, label);
       markdown = normalizeVideoMarkdown(cleanMarkdown(retryText), video);
     }
+    markdown = await enforceTitleLanguage(markdown, video, prompt, label, spokenLanguage);
   } catch (err) {
     console.warn(`Gemini summary fallback for ${video.videoId}: ${err.message}`);
     recordFailure(label, { model: 'all', attempt: 99, message: err.message });
@@ -243,7 +253,7 @@ Rewrite the same markdown, preserving the required format, but replace every unr
 
 function buildFallbackVideoMarkdown(video) {
   const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
-  const title = String(video.title || '영상 요약').replace(/[\[\]\n]/g, ' ').replace(/\s+/g, ' ').trim();
+  const title = titleFallback(video, detectSpokenLanguage(video));
   const description = neutralizeFallbackTeasers(firstUsefulSentence(video.description) || '영상 설명에서 확인 가능한 세부 정보가 제한적입니다.');
   const segments = selectFallbackTimelineSegments(video);
 
@@ -324,6 +334,90 @@ function hasResolvableTeaserPlaceholder(markdown) {
   return /(?:'|"|‘|“)?(이 주식|이 종목|이 섹터)(?:'|"|’|”)?/.test(markdown) && !/영상에서 구체명은 공개하지 않음/.test(markdown);
 }
 
+function detectSpokenLanguage(video) {
+  const segments = Array.isArray(video.transcriptSegments) ? video.transcriptSegments : [];
+  const transcript = segments.length >= 3
+    ? segments.map(segment => segment.text || '').join(' ')
+    : '';
+  const channel = `${video.channelName || ''} ${video.channel || ''}`;
+  const title = String(video.title || '');
+  const description = String(video.description || '');
+
+  const counts = text => ({
+    hangul: (text.match(/[가-힣]/g) || []).length,
+    latin: (text.match(/[A-Za-z]/g) || []).length,
+    other: (text.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) || []).length
+  });
+
+  const transcriptCounts = counts(transcript);
+  if (transcriptCounts.hangul >= 20) return 'ko';
+  if (transcriptCounts.other >= 20 && transcriptCounts.hangul < 5) return 'other';
+  // A Korean channel name outranks an English auto-translated transcript:
+  // yt-dlp falls back to English captions when Korean captions are missing.
+  if (/[가-힣]/.test(channel)) return 'ko';
+  if (transcriptCounts.latin >= 40) return 'en';
+
+  if (/[가-힣]/.test(title)) return 'ko';
+  const descriptionCounts = counts(description);
+  if (descriptionCounts.hangul >= 20) return 'ko';
+  if (descriptionCounts.other >= 20) return 'other';
+  if (descriptionCounts.latin >= 40) return 'en';
+  return 'ko';
+}
+
+function extractVideoTitle(markdown) {
+  const match = String(markdown || '').match(/^##\s+\[([^\]]+)\]\(/m);
+  return match ? match[1].trim() : '';
+}
+
+function titleMatchesLanguage(title, language) {
+  const hasHangul = /[가-힣]/.test(title);
+  const hasLatin = /[A-Za-z]/.test(title);
+  if (language === 'en') return hasLatin && !hasHangul;
+  return hasHangul;
+}
+
+function titleFallback(video, language) {
+  if (language === 'en') {
+    const raw = String(video.title || '').replace(/[\[\]\n]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/[A-Za-z]/.test(raw) && !/[가-힣]/.test(raw)) return raw;
+    return 'Video Summary';
+  }
+  const segments = Array.isArray(video.transcriptSegments) ? video.transcriptSegments : [];
+  const text = `${video.description || ''} ${segments.map(segment => segment.text || '').join(' ')}`;
+  const sentence = text.split(/(?<=[.!?。！？])\s+/).find(part => /[가-힣]/.test(part) && part.trim().length >= 8);
+  if (sentence) return cleanSentence(sentence).slice(0, 80);
+  return '영상 요약';
+}
+
+function replaceVideoTitle(markdown, title) {
+  const safeTitle = String(title || '').replace(/[\[\]\n]/g, ' ').replace(/\s+/g, ' ').trim();
+  return String(markdown || '').replace(/^##\s+\[[^\]]+\]\(([^)]+)\)/m, `## [${safeTitle}]($1)`);
+}
+
+async function enforceTitleLanguage(markdown, video, prompt, label, spokenLanguage) {
+  const expected = spokenLanguage === 'en' ? 'English' : 'Korean';
+  const currentTitle = extractVideoTitle(markdown);
+  if (titleMatchesLanguage(currentTitle, spokenLanguage)) return markdown;
+
+  console.warn(`Title language mismatch for ${video.videoId}: "${currentTitle}" (expected ${expected}); retrying.`);
+  try {
+    const retryText = await callGeminiTextWithFallback(`${prompt}
+
+The h2 title language is wrong. The video's spoken language is ${expected}.
+Previous markdown:
+${markdown}
+
+Rewrite the same markdown, preserving every section, but change only the h2 title to a ${expected} title. ${spokenLanguage === 'en' ? 'Keep the original English title exactly.' : 'Translate the title into natural Korean; do not copy an English raw title.'}`, label);
+    const retried = normalizeVideoMarkdown(cleanMarkdown(retryText), video);
+    if (titleMatchesLanguage(extractVideoTitle(retried), spokenLanguage)) return retried;
+    return replaceVideoTitle(retried, titleFallback(video, spokenLanguage));
+  } catch (err) {
+    console.warn(`Title language retry failed for ${video.videoId}: ${err.message}`);
+    return replaceVideoTitle(markdown, titleFallback(video, spokenLanguage));
+  }
+}
+
 function normalizeVideoMarkdown(markdown, video) {
   let cleaned = markdown
     .replace(/^#\s+[^\n]*\n+/, '')
@@ -347,7 +441,7 @@ function normalizeVideoMarkdown(markdown, video) {
   cleaned = filtered.join('\n');
 
   if (!keptVideoH2) {
-    const fallbackTitle = String(video.title || '영상 요약').replace(/[\[\]\n]/g, ' ').replace(/\s+/g, ' ').trim();
+    const fallbackTitle = titleFallback(video, detectSpokenLanguage(video));
     cleaned = `## [${fallbackTitle}](https://www.youtube.com/watch?v=${video.videoId})\n\n${cleaned}`;
   }
 
