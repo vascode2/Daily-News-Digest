@@ -1,0 +1,29 @@
+name: '[MANUAL] Sort Notion Digests'
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print the order without moving pages'
+        type: boolean
+        default: false
+
+jobs:
+  sort:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Sort Notion pages
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/notion-sort.js --dry-run
+          else
+            node scripts/notion-sort.js
+          fi
