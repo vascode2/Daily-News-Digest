@@ -50,7 +50,10 @@ const now = new Date();
 const displayTz = process.env.DIGEST_TIMEZONE || undefined;
 const timeStr = formatGeneratedTime(now, displayTz);
 // Daily digests are titled with the publish date (today), not the collected day.
+// Backfills override this with the target date so the Notion page matches the
+// digest it contains.
 const todayStr = now.toLocaleDateString('en-CA', { timeZone: displayTz });
+const titleDate = (process.env.DIGEST_TITLE_DATE || '').trim() || todayStr;
 const generatedAt = `${todayStr} ${timeStr}`;
 const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : {};
 const summaries = fs.readFileSync(summariesFile, 'utf8');
@@ -90,7 +93,7 @@ const titleHeading = isChannel
   ? `# 📺 Channel News Digest — @${channelHandle} (${formatDateKo(endStr)})`
   : isRange
     ? `# 📰 Weekly News Digest — ${formatDateKo(startStr)} ~ ${formatDateKo(endStr)}`
-    : `# 📰 News Digest — ${formatDateKo(todayStr)}`;
+    : `# 📰 News Digest — ${formatDateKo(titleDate)}`;
 
 const header = `${titleHeading}
 
@@ -141,14 +144,14 @@ if (videoCount === 0) {
       ? `📺 Channel News Digest: @${channelHandle} (${endStr})`
       : isRange
         ? `📰 Weekly News Digest ${startStr} ~ ${endStr}`
-        : `📰 ${todayStr}`;
+        : `📰 ${titleDate}`;
 
     // De-dup: archive any existing child page(s) with the same title so re-runs
     // don't pile up duplicate date pages. The video-date title is also removed
     // once, so the first run after switching to publication-date titles cleans
     // up the old page instead of leaving both versions in Notion.
     const dedupeTitles = new Set([notionTitle]);
-    if (!isChannel && !isRange && endStr !== todayStr) {
+    if (!isChannel && !isRange && endStr !== titleDate) {
       dedupeTitles.add(`📰 ${endStr}`);
     }
     try {

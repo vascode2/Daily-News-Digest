@@ -3,10 +3,9 @@ name: '[AUTO] Daily News Digest'
 # Trigger after YOUTUBE_COOKIES_B64 secret refresh (2026-05-12)
 on:
   schedule:
-    # GitHub cron is UTC only. 3:00 AM America/New_York is 7:00 UTC during
-    # daylight saving time and 8:00 UTC during standard time.
-    - cron: '0 7 * * *'
-    - cron: '0 8 * * *'
+    # Run every 6 hours; the guard below skips when the target digest already
+    # exists, so a dropped or delayed run is caught up by a later slot.
+    - cron: '0 */6 * * *'
   push:
     branches: [main]
     paths:
@@ -15,43 +14,73 @@ on:
       - 'config/**'
       - 'agents/**'
       - 'package*.json'
-  workflow_dispatch: {}  # Manual trigger from GitHub UI
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 'Digest date to collect (YYYY-MM-DD, optional; default yesterday)'
+        required: false
+        type: string
 
 permissions:
   contents: write  # output/ 커밋 권한
 
 concurrency:
   group: daily-digest-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   digest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check 3:00 AM local time
-        id: gate
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "Manual or push verification run: proceeding."
-            exit 0
-          fi
-
-          schedule="${{ github.event.schedule }}"
-          ny_offset=$(TZ=America/New_York date +%z)
-
-          if { [ "$schedule" = "0 7 * * *" ] && [ "$ny_offset" = "-0400" ]; } || \
-             { [ "$schedule" = "0 8 * * *" ] && [ "$ny_offset" = "-0500" ]; }; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "Scheduled 3:00 AM America/New_York slot: proceeding."
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "Non-3:00 AM America/New_York slot (${schedule}, offset ${ny_offset}): skipping."
-          fi
-
       - uses: actions/checkout@v5
-        if: steps.gate.outputs.should_run == 'true'
+
+      - name: Select digest date
+        id: gate
+        env:
+          INPUT_DATE: ${{ inputs.date }}
+        run: |
+          set -e
+          yesterday=$(TZ=America/New_York date -d 'yesterday' +%F)
+          target=""
+          backfill="false"
+
+          if [ -n "$INPUT_DATE" ]; then
+            if ! [[ "$INPUT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "::error::date must be YYYY-MM-DD"
+              exit 1
+            fi
+            target="$INPUT_DATE"
+            backfill="true"
+            echo "Manual backfill for $target."
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            target="$yesterday"
+            echo "Manual run for $target."
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            target="$yesterday"
+            echo "Push verification run for $target."
+          else
+            for offset in 3 2 1; do
+              candidate=$(TZ=America/New_York date -d "$offset days ago" +%F)
+              if [ ! -f "output/$candidate.md" ]; then
+                target="$candidate"
+                break
+              fi
+            done
+            if [ -z "$target" ]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "All recent digests exist; skipping."
+              exit 0
+            fi
+            if [ "$target" != "$yesterday" ]; then
+              backfill="true"
+            fi
+            echo "Selected missing digest date: $target (backfill=$backfill)."
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "target_date=$target" >> "$GITHUB_OUTPUT"
+          echo "backfill=$backfill" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v5
         if: steps.gate.outputs.should_run == 'true'
@@ -71,14 +100,20 @@ jobs:
           node --version
           yt-dlp --version
 
-      - name: Collect yesterday's videos
+      - name: Collect digest videos
         if: steps.gate.outputs.should_run == 'true'
         env:
           YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
           YOUTUBE_PROXY: ${{ secrets.YOUTUBE_PROXY }}   # Optional residential/mobile proxy to bypass YouTube's datacenter-IP caption block
           DIGEST_TIMEZONE: America/New_York   # User in EST/EDT
           DIGEST_CHANNEL_SOURCE: rss   # yt-dlp channel listing returns null upload_dates from GitHub runners (since 2026-11-14)
-        run: npm run collect
+          TARGET_DATE: ${{ steps.gate.outputs.target_date }}
+        run: |
+          if [ -n "$TARGET_DATE" ]; then
+            npm run collect -- --date "$TARGET_DATE"
+          else
+            npm run collect
+          fi
 
       - name: Summarize via Copilot (Gemini fallback)
         if: steps.gate.outputs.should_run == 'true'
@@ -104,6 +139,7 @@ jobs:
           NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
           NOTION_ROOT_TITLE: News Digest
           DIGEST_TIMEZONE: America/New_York
+          DIGEST_TITLE_DATE: ${{ steps.gate.outputs.backfill == 'true' && steps.gate.outputs.target_date || '' }}
         run: npm run publish
 
       - name: Upload tmp/ for diagnosis
