@@ -16,6 +16,7 @@ const parentPageId = process.env.NOTION_PAGE_ID;
 const dryRun = process.argv.includes('--dry-run');
 const ascending = process.argv.includes('--ascending');
 const recoverOnly = process.argv.includes('--recover-only');
+const fixOrder = process.argv.includes('--fix-order');
 const API = 'https://api.notion.com/v1';
 const VERSION = process.env.NOTION_VERSION || '2026-03-11';
 
@@ -89,6 +90,18 @@ async function moveTo(pageId, parentId) {
   if (!ok) throw new Error(`move ${status}: ${text.slice(0, 200)}`);
 }
 
+async function createChildPage(parentId, title) {
+  const { ok, status, body, text } = await jf(`${API}/pages`, {
+    method: 'POST',
+    body: JSON.stringify({
+      parent: { type: 'page_id', page_id: parentId },
+      properties: { title: { title: [{ text: { content: title } }] } }
+    })
+  });
+  if (!ok) throw new Error(`create temp ${status}: ${text.slice(0, 200)}`);
+  return body;
+}
+
 async function archive(blockId) {
   const { ok, status } = await jf(`${API}/blocks/${blockId}`, { method: 'DELETE' });
   if (!ok) {
@@ -141,7 +154,53 @@ async function recoverOnlyPages() {
   console.log(`✅ Recovered ${total} page(s). No pages were deleted. Parent now has ${dated.length} dated page(s).`);
 }
 
+async function fixInvertedPrefix() {
+  const children = await listChildren(parentPageId);
+  const dated = children
+    .filter(block => block.type === 'child_page' && dateKey(childPageTitle(block)))
+    .map(block => ({ id: block.id, title: childPageTitle(block), date: dateKey(childPageTitle(block)) }));
+
+  let split = -1;
+  for (let i = 0; i < dated.length - 1; i++) {
+    if (dated[i].date < dated[i + 1].date) { split = i; break; }
+  }
+  if (split < 0) {
+    console.log('Order is already newest-first; nothing to move.');
+    return;
+  }
+
+  const prefix = dated.slice(0, split + 1);
+  console.log(`Found inversion: "${dated[split].title}" -> "${dated[split + 1].title}"`);
+  console.log(`Moving ${prefix.length} older page(s) below the newer block...`);
+
+  const tempTitle = '⏳ sort temp';
+  let temp = children.find(block => block.type === 'child_page' && childPageTitle(block) === tempTitle);
+  if (!temp) {
+    temp = await createChildPage(parentPageId, tempTitle);
+    console.log(`Created temp container ${temp.id}`);
+  }
+
+  for (const page of prefix) {
+    await moveTo(page.id, temp.id);
+    await sleep(350);
+  }
+  for (const page of prefix) {
+    await moveTo(page.id, parentPageId);
+    await sleep(350);
+  }
+
+  const after = await listChildren(parentPageId);
+  const afterDated = after.filter(block => block.type === 'child_page' && dateKey(childPageTitle(block)));
+  console.log(`✅ Moved ${prefix.length} older page(s) below the newer block. No pages were deleted.`);
+  console.log(`Top 5 now: ${afterDated.slice(0, 5).map(block => childPageTitle(block)).join(' | ')}`);
+}
+
 (async () => {
+  if (fixOrder) {
+    console.log('🔧 Fixing inverted Notion page order (older prefix only)\n');
+    await fixInvertedPrefix();
+    return;
+  }
   if (recoverOnly) {
     console.log('🔁 Notion recovery only (no sorting, no deletion)\n');
     await recoverOnlyPages();
