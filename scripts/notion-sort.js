@@ -17,6 +17,7 @@ const dryRun = process.argv.includes('--dry-run');
 const ascending = process.argv.includes('--ascending');
 const recoverOnly = process.argv.includes('--recover-only');
 const fixOrder = process.argv.includes('--fix-order');
+const listOnly = process.argv.includes('--list');
 const API = 'https://api.notion.com/v1';
 const VERSION = process.env.NOTION_VERSION || '2026-03-11';
 
@@ -195,7 +196,88 @@ async function fixInvertedPrefix() {
   console.log(`Top 5 now: ${afterDated.slice(0, 5).map(block => childPageTitle(block)).join(' | ')}`);
 }
 
+// Read-only: prints where every page actually sits. Makes no changes.
+async function listState() {
+  const norm = id => String(id || '').replace(/-/g, '').toLowerCase();
+  const titleOf = page => {
+    const prop = Object.values(page?.properties || {}).find(p => p?.type === 'title');
+    return (prop?.title || []).map(t => t.plain_text).join('');
+  };
+
+  const parent = await jf(`${API}/pages/${parentPageId}`, { method: 'GET' });
+  console.log(`📄 Parent page: "${titleOf(parent.body)}" (HTTP ${parent.status}, in_trash=${parent.body?.in_trash ?? parent.body?.archived ?? 'unknown'})`);
+
+  const children = await listChildren(parentPageId);
+  const isDated = block => block.type === 'child_page' && dateKey(childPageTitle(block));
+  const dated = children.filter(isDated);
+  const others = children.filter(block => !isDated(block));
+  console.log(`   Direct children: ${children.length} (dated pages: ${dated.length}, other: ${others.length})`);
+  for (const block of others) {
+    let note = '';
+    if (block.type === 'child_page') {
+      const kids = await listChildren(block.id);
+      note = ` — contains ${kids.filter(kid => kid.type === 'child_page').length} page(s)`;
+    }
+    console.log(`   other: [${block.type}] "${childPageTitle(block)}"${note}`);
+  }
+
+  const rows = dated.map((block, index) => ({
+    pos: index + 1,
+    title: childPageTitle(block),
+    date: dateKey(childPageTitle(block))
+  }));
+  const line = row => `   ${String(row.pos).padStart(3)}. ${row.title}`;
+  console.log('\nTop of the page:');
+  rows.slice(0, 12).forEach(row => console.log(line(row)));
+  console.log('   ...');
+  console.log('Bottom of the page:');
+  rows.slice(-6).forEach(row => console.log(line(row)));
+
+  const newest = rows.reduce((best, row) => (!best || row.date > best.date ? row : best), null);
+  const oldest = rows.reduce((best, row) => (!best || row.date < best.date ? row : best), null);
+  console.log(`\nNewest: "${newest?.title}" at position ${newest?.pos}; oldest: "${oldest?.title}" at position ${oldest?.pos}`);
+
+  const breaks = [];
+  for (let k = 0; k < rows.length - 1; k++) {
+    if (rows[k].date < rows[k + 1].date) breaks.push(k);
+  }
+  console.log(`Order breaks (an older page directly above a newer one): ${breaks.length}`);
+  for (const k of breaks.slice(0, 5)) {
+    console.log(`   position ${rows[k].pos} "${rows[k].title}" is followed by "${rows[k + 1].title}"`);
+  }
+
+  const have = new Set(rows.map(row => row.date));
+  const missing = [];
+  for (let day = 1; day <= 17; day++) {
+    const date = `2026-12-${String(day).padStart(2, '0')}`;
+    if (!have.has(date)) missing.push(date);
+  }
+  console.log(`December 1-17 pages missing: ${missing.length ? missing.join(', ') : 'none'}`);
+
+  const titles = rows.map(row => row.title);
+  const dupes = [...new Set(titles.filter((title, index) => titles.indexOf(title) !== index))];
+  console.log(`Duplicate titles: ${dupes.length ? dupes.join(', ') : 'none'}`);
+
+  // Where do pages with these titles live? Search is read-only.
+  for (const query of ['2026-12-17', '2026-12-16', '2026-12-10']) {
+    const res = await jf(`${API}/search`, { method: 'POST', body: JSON.stringify({ query, page_size: 20 }) });
+    if (!res.ok) {
+      console.log(`Search "${query}" failed (HTTP ${res.status})`);
+      continue;
+    }
+    const hits = (res.body.results || []).filter(item => item.object === 'page' && titleOf(item).includes(query));
+    const inParent = hits.filter(hit => norm(hit.parent?.page_id) === norm(parentPageId)).length;
+    const trashed = hits.filter(hit => hit.in_trash || hit.archived).length;
+    console.log(`Search "${query}": ${hits.length} page(s); under this parent: ${inParent}; elsewhere: ${hits.length - inParent}; in trash: ${trashed}`);
+  }
+}
+
 (async () => {
+  if (listOnly) {
+    console.log('🔍 Notion state check (read-only; nothing is changed)\n');
+    await listState();
+    return;
+  }
   if (fixOrder) {
     console.log('🔧 Fixing inverted Notion page order (older prefix only)\n');
     await fixInvertedPrefix();

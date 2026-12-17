@@ -3,6 +3,10 @@ name: '[MANUAL] Sort Notion Digests'
 on:
   workflow_dispatch:
     inputs:
+      list_only:
+        description: 'Read-only: print where every page is. Changes nothing.'
+        type: boolean
+        default: false
       fix_order:
         description: 'Move only the older inverted prefix below the newer block'
         type: boolean
@@ -30,7 +34,9 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
         run: |
-          if [ "${{ inputs.fix_order }}" = "true" ]; then
+          if [ "${{ inputs.list_only }}" = "true" ]; then
+            node scripts/notion-sort.js --list
+          elif [ "${{ inputs.fix_order }}" = "true" ]; then
             node scripts/notion-sort.js --fix-order
           elif [ "${{ inputs.recover_only }}" = "true" ]; then
             node scripts/notion-sort.js --recover-only
