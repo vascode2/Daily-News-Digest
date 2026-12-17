@@ -46,6 +46,8 @@ Manual workflows are also available:
 
 - `[MANUAL] Weekly News Digest` for the last 7 days
 - `[MANUAL] Channel News Digest` for one channel's recent videos
+- `[MANUAL] Republish News digests to Notion` to rebuild missing pages from `output/`
+- `[MANUAL] Sort Notion Digests` to reorder pages newest-on-top
 
 ## Setup
 

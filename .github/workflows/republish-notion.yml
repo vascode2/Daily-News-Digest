@@ -1,0 +1,45 @@
+name: '[MANUAL] Republish News digests to Notion'
+
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: 'First page date (YYYY-MM-DD)'
+        required: true
+        type: string
+      last:
+        description: 'Last page date (YYYY-MM-DD)'
+        required: true
+        type: string
+      sort:
+        description: 'Sort newest-on-top after republishing'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  republish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Republish pages from committed output
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+          NOTION_ROOT_TITLE: News Digest
+          DIGEST_TIMEZONE: America/New_York
+        run: node scripts/notion-republish.js --first "${{ inputs.first }}" --last "${{ inputs.last }}"
+
+      - name: Sort Notion pages newest-on-top
+        if: ${{ inputs.sort }}
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+        run: node scripts/notion-sort.js
