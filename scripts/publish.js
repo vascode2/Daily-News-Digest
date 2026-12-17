@@ -8,9 +8,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   updateParentPageTitle,
-  listChildBlocks,
-  childPageTitle,
-  archiveBlock,
   createDigestPage,
   markdownToNotionBlocks
 } from './notion.js';
@@ -146,24 +143,9 @@ if (videoCount === 0) {
         ? `📰 Weekly News Digest ${startStr} ~ ${endStr}`
         : `📰 ${titleDate}`;
 
-    // De-dup: archive any existing child page with the same title so re-running
-    // the same day replaces its page instead of piling up duplicates. Never
-    // archive by the video date (endStr): it equals the previous run's page
-    // title, so that removed yesterday's digest on every run.
-    const dedupeTitles = new Set([notionTitle]);
-    try {
-      const children = await listChildBlocks(notionPageId, notionToken);
-      const dupes = children.filter(b => b.type === 'child_page' && dedupeTitles.has(childPageTitle(b)));
-      for (const dup of dupes) {
-        const dupTitle = childPageTitle(dup);
-        await archiveBlock(dup.id, notionToken);
-        console.log(`   🗑️  Archived existing page "${dupTitle}"`);
-      }
-    } catch (err) {
-      console.log(`   ⚠️  Dedup skipped: ${err.message}`);
-    }
-
-    // Insert at the top so the newest digest appears first.
+    // Add-only: always create a new page at the top. Never archive or replace
+    // an existing page, even when the title matches; a re-run adds another
+    // summary instead of deleting the previous one.
     const createdPage = await createDigestPage({
       parentPageId: notionPageId,
       title: notionTitle,

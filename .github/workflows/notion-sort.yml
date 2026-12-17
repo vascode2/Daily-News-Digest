@@ -3,6 +3,10 @@ name: '[MANUAL] Sort Notion Digests'
 on:
   workflow_dispatch:
     inputs:
+      recover_only:
+        description: 'Recover pages from temp containers without sorting or deleting'
+        type: boolean
+        default: false
       dry_run:
         description: 'Print the order without moving pages'
         type: boolean
@@ -22,7 +26,9 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
         run: |
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "${{ inputs.recover_only }}" = "true" ]; then
+            node scripts/notion-sort.js --recover-only
+          elif [ "${{ inputs.dry_run }}" = "true" ]; then
             node scripts/notion-sort.js --dry-run
           else
             node scripts/notion-sort.js

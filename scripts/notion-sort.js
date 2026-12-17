@@ -15,6 +15,7 @@ const token = process.env.NOTION_TOKEN;
 const parentPageId = process.env.NOTION_PAGE_ID;
 const dryRun = process.argv.includes('--dry-run');
 const ascending = process.argv.includes('--ascending');
+const recoverOnly = process.argv.includes('--recover-only');
 const API = 'https://api.notion.com/v1';
 const VERSION = process.env.NOTION_VERSION || '2026-03-11';
 
@@ -114,7 +115,38 @@ async function recoverTempContainers(children) {
   return temps.length > 0;
 }
 
+async function recoverOnlyPages() {
+  const children = await listChildren(parentPageId);
+  const temps = children.filter(block =>
+    block.type === 'child_page' && /^(⏳\s*)?(sort|migration) temp/i.test(childPageTitle(block))
+  );
+  if (temps.length === 0) {
+    console.log('No temp containers found; nothing to recover.');
+    return;
+  }
+  let total = 0;
+  for (const temp of temps) {
+    const inner = await listChildren(temp.id);
+    const pages = inner.filter(block => block.type === 'child_page');
+    console.log(`↩️  "${childPageTitle(temp)}" (${temp.id}): ${pages.length} page(s)`);
+    for (const page of pages) {
+      await moveTo(page.id, parentPageId);
+      await sleep(350);
+      total++;
+    }
+    console.log(`   recovered ${pages.length} page(s); temp container left in place.`);
+  }
+  const after = await listChildren(parentPageId);
+  const dated = after.filter(block => block.type === 'child_page' && dateKey(childPageTitle(block)));
+  console.log(`✅ Recovered ${total} page(s). No pages were deleted. Parent now has ${dated.length} dated page(s).`);
+}
+
 (async () => {
+  if (recoverOnly) {
+    console.log('🔁 Notion recovery only (no sorting, no deletion)\n');
+    await recoverOnlyPages();
+    return;
+  }
   console.log(`🔀 Notion digest sort${dryRun ? ' (dry-run)' : ''}${ascending ? ' (oldest first)' : ' (newest first)'}\n`);
 
   let children = await listChildren(parentPageId);
