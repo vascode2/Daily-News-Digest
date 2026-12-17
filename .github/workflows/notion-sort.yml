@@ -3,6 +3,10 @@ name: '[MANUAL] Sort Notion Digests'
 on:
   workflow_dispatch:
     inputs:
+      remove_temp:
+        description: 'Remove the empty sort temp page (refuses if any page is inside)'
+        type: boolean
+        default: false
       list_only:
         description: 'Read-only: print where every page is. Changes nothing.'
         type: boolean
@@ -34,7 +38,9 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
         run: |
-          if [ "${{ inputs.list_only }}" = "true" ]; then
+          if [ "${{ inputs.remove_temp }}" = "true" ]; then
+            node scripts/notion-sort.js --remove-temp
+          elif [ "${{ inputs.list_only }}" = "true" ]; then
             node scripts/notion-sort.js --list
           elif [ "${{ inputs.fix_order }}" = "true" ]; then
             node scripts/notion-sort.js --fix-order

@@ -18,6 +18,7 @@ const ascending = process.argv.includes('--ascending');
 const recoverOnly = process.argv.includes('--recover-only');
 const fixOrder = process.argv.includes('--fix-order');
 const listOnly = process.argv.includes('--list');
+const removeTemp = process.argv.includes('--remove-temp');
 const API = 'https://api.notion.com/v1';
 const VERSION = process.env.NOTION_VERSION || '2026-03-11';
 
@@ -272,7 +273,38 @@ async function listState() {
   }
 }
 
+// Removes the helper "sort temp" page, but ONLY when it holds no digest pages.
+// Refuses if anything that looks like content is still inside.
+async function removeEmptyTemp() {
+  const children = await listChildren(parentPageId);
+  const temps = children.filter(block =>
+    block.type === 'child_page' && /^(⏳\s*)?(sort|migration) temp/i.test(childPageTitle(block))
+  );
+  if (temps.length === 0) {
+    console.log('No temp page found; nothing to remove.');
+    return;
+  }
+  for (const temp of temps) {
+    const inner = await listChildren(temp.id);
+    const content = inner.filter(block => block.type === 'child_page' || block.type === 'child_database');
+    if (content.length > 0) {
+      console.log(`⚠️  "${childPageTitle(temp)}" still holds ${content.length} page(s); NOT removing it.`);
+      continue;
+    }
+    await archive(temp.id);
+    console.log(`🗑️  Removed the empty helper page "${childPageTitle(temp)}" (${inner.length} stray block(s) inside). No digest page was touched.`);
+  }
+  const after = await listChildren(parentPageId);
+  const dated = after.filter(block => block.type === 'child_page' && dateKey(childPageTitle(block)));
+  console.log(`Parent still has ${dated.length} dated page(s).`);
+}
+
 (async () => {
+  if (removeTemp) {
+    console.log('🧹 Removing the empty sort temp page (digest pages are never touched)\n');
+    await removeEmptyTemp();
+    return;
+  }
   if (listOnly) {
     console.log('🔍 Notion state check (read-only; nothing is changed)\n');
     await listState();
