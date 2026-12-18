@@ -11,6 +11,8 @@
  * Requires NOTION_TOKEN and NOTION_PAGE_ID.
  */
 
+import { dateKey, prefixMoveIsSafe } from './notion-sort-lib.js';
+
 const token = process.env.NOTION_TOKEN;
 const parentPageId = process.env.NOTION_PAGE_ID;
 const dryRun = process.argv.includes('--dry-run');
@@ -59,14 +61,6 @@ async function jf(url, options) {
 
 function childPageTitle(block) {
   return block?.child_page?.title || '';
-}
-
-function dateKey(title) {
-  const text = String(title || '');
-  const range = text.match(/(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/);
-  if (range) return range[2];
-  const day = text.match(/(\d{4}-\d{2}-\d{2})/);
-  return day ? day[1] : null;
 }
 
 async function listChildren(blockId) {
@@ -171,6 +165,11 @@ async function fixInvertedPrefix() {
     return;
   }
 
+  if (!prefixMoveIsSafe(dated, split)) {
+    console.error('❌ Moving the leading pages would not leave the list newest-first (the prefix is not all older than the block below it, or the rest is unsorted). Nothing was moved; run the full sorter (no flags) instead.');
+    process.exit(1);
+  }
+
   const prefix = dated.slice(0, split + 1);
   console.log(`Found inversion: "${dated[split].title}" -> "${dated[split + 1].title}"`);
   console.log(`Moving ${prefix.length} older page(s) below the newer block...`);
@@ -273,8 +272,8 @@ async function listState() {
   }
 }
 
-// Removes the helper "sort temp" page, but ONLY when it holds no digest pages.
-// Refuses if anything that looks like content is still inside.
+// Removes the helper "sort temp" page, but ONLY when it is completely empty.
+// Refuses if ANY block is still inside.
 async function removeEmptyTemp() {
   const children = await listChildren(parentPageId);
   const temps = children.filter(block =>
@@ -286,13 +285,12 @@ async function removeEmptyTemp() {
   }
   for (const temp of temps) {
     const inner = await listChildren(temp.id);
-    const content = inner.filter(block => block.type === 'child_page' || block.type === 'child_database');
-    if (content.length > 0) {
-      console.log(`⚠️  "${childPageTitle(temp)}" still holds ${content.length} page(s); NOT removing it.`);
+    if (inner.length > 0) {
+      console.log(`⚠️  "${childPageTitle(temp)}" still holds ${inner.length} block(s); NOT removing it.`);
       continue;
     }
     await archive(temp.id);
-    console.log(`🗑️  Removed the empty helper page "${childPageTitle(temp)}" (${inner.length} stray block(s) inside). No digest page was touched.`);
+    console.log(`🗑️  Removed the empty helper page "${childPageTitle(temp)}" . No digest page was touched.`);
   }
   const after = await listChildren(parentPageId);
   const dated = after.filter(block => block.type === 'child_page' && dateKey(childPageTitle(block)));

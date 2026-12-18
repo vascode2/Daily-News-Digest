@@ -43,13 +43,14 @@ for (let page = first; page <= last; page = addDays(page, 1)) {
   const src = addDays(page, -1);
   const file = path.join(ROOT, 'output', `${src}.md`);
   if (!fs.existsSync(file)) {
-    console.log(`⏭️  ${page}: output/${src}.md not found, skipped`);
+    console.error(`❌ ${page}: output/${src}.md not found, nothing to publish`);
+    failures++;
     continue;
   }
   fs.copyFileSync(file, path.join(ROOT, 'tmp', `summaries-${src}.md`));
   const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'publish.js')], {
     stdio: 'inherit',
-    env: { ...process.env, DIGEST_TITLE_DATE: page }
+    env: { ...process.env, DIGEST_TITLE_DATE: page, DIGEST_STRICT_NOTION: 'true' }
   });
   if (res.status !== 0) {
     console.error(`❌ ${page}: publish failed`);

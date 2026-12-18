@@ -124,6 +124,9 @@ let notionUrl = videoCount === 0
   ? 'SKIPPED (empty digest: 0 videos)'
   : 'SKIPPED (no NOTION_TOKEN/NOTION_PAGE_ID set)';
 
+let notionFailed = false;
+let notionPublished = false;
+
 if (videoCount === 0) {
   console.log('📝 Notion skipped: empty digest has 0 videos');
 } else if (skipNotion) {
@@ -155,10 +158,12 @@ if (videoCount === 0) {
     });
 
     notionUrl = createdPage.url;
+    notionPublished = true;
     console.log(`   ✅ Notion: ${notionUrl}`);
   } catch (err) {
     console.error(`   ❌ Notion failed: ${err.message}`);
     notionUrl = `FAILED: ${err.message.slice(0, 100)}`;
+    notionFailed = true;
   }
 }
 
@@ -176,6 +181,12 @@ console.log(`
 📊 Stats:   채널 ${channelCount}개 | 영상 ${videoCount}개 | 오류 ${report.errors || 0}건
 📝 Notion:  ${notionUrl}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+
+// Opt-in (the republish script sets it): scheduled workflows commit output/ after
+// this step, so a Notion outage must not fail them by default.
+// Strict means a Notion page must exist afterwards: a skip (empty digest, missing credentials,
+// DIGEST_SKIP_NOTION) fails too, not only a request that threw.
+if (!notionPublished && process.env.DIGEST_STRICT_NOTION === 'true') process.exit(1);
 
 
 // ── helpers ──────────────────────────────────────────────────

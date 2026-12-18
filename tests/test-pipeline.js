@@ -67,6 +67,26 @@ test('yt-dlp is installed', () => {
   }
 });
 
+console.log('\nStage 5: Notion sort helpers');
+const { dateKey, prefixMoveIsSafe } = await import('../scripts/notion-sort-lib.js');
+test('dateKey accepts generated digest titles', () => {
+  assert(dateKey('📰 2026-12-10') === '2026-12-10', 'daily');
+  assert(dateKey('📰 Weekly News Digest 2026-12-01 ~ 2026-12-07') === '2026-12-07', 'weekly');
+  assert(dateKey('📺 Channel News Digest: @abc (2026-12-05)') === '2026-12-05', 'channel');
+});
+test('dateKey ignores non-digest titles containing a date', () => {
+  assert(dateKey('Planning 2026-12-20') === null, 'planning page');
+  assert(dateKey('⏳ sort temp') === null, 'temp page');
+});
+test('prefixMoveIsSafe accepts a clean older prefix', () => {
+  const d = ['12-10', '12-09', '12-17', '12-16'].map(date => ({ date }));
+  assert(prefixMoveIsSafe(d, 1), 'should be safe');
+});
+test('prefixMoveIsSafe refuses a mixed prefix', () => {
+  const d = ['12-17', '12-10', '12-16', '12-15'].map(date => ({ date }));
+  assert(!prefixMoveIsSafe(d, 1), 'should refuse');
+});
+
 console.log(`\n${'─'.repeat(40)}`);
 console.log(`Tests: ${passed + failed} | ✅ ${passed} passed | ❌ ${failed} failed`);
 if (failed > 0) process.exit(1);
