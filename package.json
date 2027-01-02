@@ -11,6 +11,7 @@
     "review": "node --env-file-if-exists=.env scripts/review.js",
     "publish": "node --env-file-if-exists=.env scripts/publish.js",
     "notion:cleanup": "node --env-file-if-exists=.env scripts/notion-cleanup.js",
-    "test": "node tests/test-pipeline.js"
+    "test": "node tests/test-pipeline.js && npm run test:digest-quality",
+    "test:digest-quality": "node --test tests/test-digest-quality.js"
   }
 }

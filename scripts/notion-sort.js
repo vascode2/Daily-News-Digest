@@ -321,7 +321,7 @@ async function removeEmptyTemp() {
   console.log(`🔀 Notion digest sort${dryRun ? ' (dry-run)' : ''}${ascending ? ' (oldest first)' : ' (newest first)'}\n`);
 
   let children = await listChildren(parentPageId);
-  if (await recoverTempContainers(children)) {
+  if (!dryRun && await recoverTempContainers(children)) {
     children = await listChildren(parentPageId);
   }
 

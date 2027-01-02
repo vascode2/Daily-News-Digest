@@ -33,7 +33,7 @@ Tone:
 - sub-bullet에는 자막 또는 `geminiTimestampNotes`에서 확인한 **구체적 인명·기업명·숫자·연도**를 넣고, 끝에 **인라인 타임스탬프** `[HH:MM](youtube_url&t=SECONDS)`를 하나만 붙임
 - `transcriptSegments`가 있으면 핵심 요약 bullet에 링크 타임스탬프를 한 영상당 최소 3개 이상 포함하고, **주요 타임라인** 섹션도 3~6개 작성. 이 경우 `[자막 기반 타임라인 없음]`을 절대 쓰지 않음
 - `transcriptSegments`가 없지만 `geminiTimestampNotes`가 있으면 해당 notes의 seconds/label을 사용해 인라인 타임스탬프와 **주요 타임라인**을 작성
-- 둘 다 없으면 타임스탬프를 추정하지 말고, 주요 타임라인을 생략
+- 근거가 부족하면 `INSUFFICIENT_VIDEO_CONTENT`만 반환. 영상 설명란으로 요약을 대신하거나 시간을 추정하지 않음
 - 핵심 요약에는 발표자가 사용한 예시/데모/비교 사례가 있으면 최소 1개 포함. 없는 경우 억지로 만들지 말고 구체 명사/숫자/타임스탬프 중심으로 정리
 - `이 주식`, `이 종목`, `이 섹터`, `3가지`, `딱 4개`, `수혜주`, `유망섹터` 같은 제목형 티저 표현을 답처럼 반복하지 말고 실제 종목·회사·섹터·정책명을 찾아 씀. 영상이 끝까지 공개하지 않으면 `영상에서 구체명은 공개하지 않음`이라고 명시
 - 간단하고 정확한 한국어 선택, 블록인용 `>` 기호 사용 금지
@@ -47,11 +47,12 @@ Tone:
 
 ## [영상 제목](https://www.youtube.com/watch?v=VIDEO_ID)
 
+**한 줄 인사이트**
 💡 한 줄 인사이트 문장
 
-핵심 요약 (단락끼리 스스로 구분, 블록인용 제거)
+**핵심 요약**
 
-[주요 타임라인 또는 생략]
+**주요 타임라인**
 
 ---
 
@@ -69,10 +70,9 @@ Tone:
 
 ## Rules
 - One section per channel, one subsection per video
-- If transcript is empty/very short, summarize conservatively from title/description only, clearly saying when details are not available. Do not invent timestamps.
+- Base substantive claims on usable captions or direct video analysis. Do not summarize from the title and description alone.
 - Timestamps must be in `[HH:MM:SS]` format
 - 주요 타임라인은 raw JSON의 `transcriptSegments` 또는 `geminiTimestampNotes`가 있는 경우 작성
-- `transcriptSegments`와 `geminiTimestampNotes`가 모두 없으면 주요 타임라인을 생략하고, 시간을 추정하지 않음
 - Insight (한 줄 인사이트) = exactly 1 sentence summarizing the video's most important claim/number/judgment. **No generic '실무 적용' boilerplate** — stay faithful to the video itself.
 - **인사이트는 영상마다 고유해야 함** — 같은 다이제스트 안의 다른 영상과 동일한 문장(또는 거의 같은 보일러플레이트) 금지
 - **핵심 요약 첫 문단을 영상 제목으로 시작하지 말 것** — 제목은 이미 h2 헤딩에 있음
@@ -84,5 +84,5 @@ Tone:
 1. Read entire `tmp/raw-YYYY-MM-DD.json`
 2. Generate each video summary independently so the model resolves teaser phrases and concrete details per video
 3. Group completed video summaries by channel
-4. Write all summaries to `tmp/summaries-YYYY-MM-DD.md`
+4. Write only summaries with sufficient video evidence to `tmp/summaries-YYYY-MM-DD.md`
 5. Hand off to `npm run review`

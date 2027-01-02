@@ -60,7 +60,7 @@ const compareMethod = (process.env.DIGEST_COMPARE_METHOD || '').trim();
 const channelCount = (summaries.match(/^###\s+📺\s+/gm) || []).length;
 const videoCount = (summaries.match(/^##\s+\[/gm) || []).length;
 
-// Pipeline stats: collected (raw), summarized (videoCount), fallback summaries, errors/warnings
+// Pipeline stats: collected, accepted, excluded, and review warnings.
 let collectedCount = 0;
 let collectedChannels = 0;
 if (fs.existsSync(rawFile)) {
@@ -72,17 +72,22 @@ if (fs.existsSync(rawFile)) {
     }
   } catch { /* ignore raw read errors */ }
 }
-const fallbackCount = (summaries.match(/Gemini 응답이 제한되어/g) || []).length;
 const reviewErrors = report.errors || 0;
 const reviewWarnings = report.warnings || 0;
+if ((fs.existsSync(rawFile) && !fs.existsSync(reportFile)) || reviewErrors > 0 || (collectedCount > 0 && videoCount === 0)) {
+  console.error(reviewErrors > 0
+    ? `Not publishing: review reported ${reviewErrors} errors.`
+    : collectedCount > 0 && videoCount === 0
+      ? 'Not publishing: no collected video produced a usable summary.'
+      : 'Not publishing: review report is missing.');
+  process.exit(1);
+}
 
 const statsParts = [];
 if (collectedCount) statsParts.push(`수집: ${collectedCount}개${collectedChannels ? ` (${collectedChannels}채널)` : ''}`);
-statsParts.push(`요약 성공: ${videoCount - fallbackCount}개`);
-if (fallbackCount) statsParts.push(`Fallback: ${fallbackCount}개`);
+statsParts.push(`요약 성공: ${videoCount}개`);
 const dropped = Math.max(0, collectedCount - videoCount);
-if (dropped) statsParts.push(`누락: ${dropped}개`);
-if (reviewErrors) statsParts.push(`⚠️ 오류: ${reviewErrors}건`);
+if (dropped) statsParts.push(`품질 기준 미달로 제외: ${dropped}개`);
 if (reviewWarnings) statsParts.push(`경고: ${reviewWarnings}건`);
 const statsLine = statsParts.length ? `\n> ${statsParts.join(' | ')}` : '';
 

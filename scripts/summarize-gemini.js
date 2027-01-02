@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { initNotifyState, recordFailure, flushNotifyState, finishNotifyState } from './notify-state.js';
+import { hasUnresolvedTeaser, hasUsableTranscript, INSUFFICIENT_CONTENT, normalizeHeadingTitle, summaryQualityIssue } from './digest-quality.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -112,8 +113,8 @@ async function callCopilotTextWithFallback(prompt, timeoutMs, label) {
           console.warn(`Copilot response truncated for ${model}; trying next model.`);
           break;
         }
-        if (err.status === 404 || err.status === 429 || err.status >= 500 ||
-            (err.status === 400 && /unsupported_api_for_model|model_not_supported/i.test(err.body || err.message))) {
+        if (err.status === 404 || err.status === 429 || err.status === 413 || err.status >= 500 ||
+            (err.status === 400 && /unsupported_api_for_model|model_not_supported|model_deprecated|context_length_exceeded/i.test(err.body || err.message))) {
           console.warn(`Copilot model unavailable, trying next: ${model} (${err.message.slice(0, 160)})`);
           break;
         }
@@ -150,30 +151,46 @@ const title = isChannel ? `# Channel News Digest — ${key}` : `# News Digest �
 
 console.log(`Summarizing ${path.basename(rawFile)} with model preference: ${copilotConfigured ? `copilot(${getCopilotConfig().models.join(' -> ')}) -> ` : ''}gemini(${modelsToTry.join(' -> ')})`);
 
-const enrichedRawItems = await enrichWithGeminiVideoTimestamps(rawItems);
 const videoSummaries = [];
+const seenInsights = new Set();
+const parsedLimit = Number.parseInt(process.env.GEMINI_YOUTUBE_FALLBACK_LIMIT ?? '', 10);
+let attemptsLeft = process.env.GEMINI_YOUTUBE_FALLBACK === 'false' || !apiKey
+  ? 0
+  : Number.isNaN(parsedLimit) ? Infinity : Math.max(0, parsedLimit);
 
-if (enrichedRawItems.length === 0) {
-  const markdown = `${title}
+for (const [index, rawVideo] of rawItems.entries()) {
+  let video = rawVideo;
+  if (!hasUsableTranscript(video)) {
+    let notes = [];
+    if (attemptsLeft > 0) {
+      attemptsLeft--;
+      try {
+        notes = await callGeminiVideoTimestampsWithFallback(video);
+      } catch (err) {
+        if (isQuotaError(err)) attemptsLeft = 0;
+        console.warn(`Video analysis failed for ${video.videoId}: ${err.message}`);
+      }
+    }
+    if (notes.length < 3) {
+      console.warn(`Skipping ${video.videoId}: no usable captions or direct video analysis`);
+      continue;
+    }
+    console.log(`Recovered ${video.videoId} via direct video analysis (${notes.length} notes)`);
+    video = { ...video, transcript: '', transcriptSegments: [], geminiTimestampNotes: notes };
+  }
 
-수집 조건에 맞는 공개 영상이 없습니다.
-`;
-  fs.writeFileSync(outputFile, markdown);
-  console.log(`Saved empty digest: ${outputFile}`);
-  process.exit(0);
-}
-
-for (let i = 0; i < enrichedRawItems.length; i++) {
-  const video = enrichedRawItems[i];
-  console.log(`Summarizing video ${i + 1}/${enrichedRawItems.length}: ${video.title || video.videoId}`);
-  const summary = await summarizeVideo(video, i + 1, enrichedRawItems.length);
-  videoSummaries.push({ video, summary });
+  console.log(`Summarizing video ${index + 1}/${rawItems.length}: ${video.title || video.videoId}`);
+  const summary = await summarizeVideo(video, index + 1, rawItems.length);
+  if (summary) videoSummaries.push({ video, summary });
   flushNotifyState();
 }
 
 finishNotifyState();
 
-const markdown = assembleDigest(title, videoSummaries);
+const markdown = videoSummaries.length
+  ? assembleDigest(title, videoSummaries)
+  : `${title}\n\n${rawItems.length ? '발행 기준을 충족한 영상 요약이 없습니다.' : '수집 조건에 맞는 공개 영상이 없습니다.'}`;
+console.log(`Video summaries: ${videoSummaries.length} published candidates, ${rawItems.length - videoSummaries.length} skipped`);
 
 fs.writeFileSync(outputFile, markdown.endsWith('\n') ? markdown : `${markdown}\n`);
 console.log(`Saved: ${outputFile}`);
@@ -200,21 +217,20 @@ Output requirements:
 - Start with exactly one h2 video heading: ## [TITLE_FROM_TITLE_LANGUAGE_RULE](${videoUrl})
 - Immediately after the h2 heading, write EVERY video's first section as the literal line **한 줄 인사이트** (bold marker included, exact text, nothing else on that line), followed by one 💡-prefixed sentence insight. NEVER write the insight sentence directly under the h2 without the **한 줄 인사이트** line — the bold section label is mandatory for all videos, same as the **핵심 요약** label.
 - The first sentence after **핵심 요약** must NOT restate the video title. Start with the speaker, issue, claim, or data point instead.
-- Section labels **한 줄 인사이트** and **핵심 요약** are non-negotiable required literal lines in every video summary, even when detail is limited.
+- Section labels **한 줄 인사이트** and **핵심 요약** are required literal lines in every video summary.
 - Do NOT include a digest title, channel heading, upload date, view count, duration, or transcript indicator.
-- Section order: **한 줄 인사이트** → **핵심 요약** → **주요 타임라인** when transcriptSegments or geminiTimestampNotes exist.
-- 핵심 요약 = intro 1-2 sentences + 3-5 numbered points with bold sub-headings. Each point has 1-3 sub-bullets.
-- Use concrete names/companies/stocks/sectors/numbers/years from the transcript, description, or geminiTimestampNotes.
-- If transcriptSegments has 3+ entries, include at least 3 inline timestamp links in 핵심 요약 using exact segment start times: [HH:MM](https://www.youtube.com/watch?v=VIDEO_ID&t=SECONDS), and include a **주요 타임라인** section with 3-6 linked entries.
-- If transcriptSegments is empty but geminiTimestampNotes has 3+ entries, use those notes for at least 3 inline timestamp links and include a **주요 타임라인** section with 3-6 linked entries.
-- If both transcriptSegments and geminiTimestampNotes are empty, summarize from the available title and description only. Be conservative, clearly say once that detail is limited, do not invent timestamps, omit 주요 타임라인, and do not repeat boilerplate such as "자막 미제공", "상세 자막 부재", or "확인 불가" in multiple bullets.
+- Section order: **한 줄 인사이트** → **핵심 요약** → **주요 타임라인**.
+- 핵심 요약 = intro 1-2 sentences + 3-5 substantive numbered points with bold sub-headings. Each point has 1-3 sub-bullets.
+- Base claims on the transcript or geminiTimestampNotes. Use the title and description only to identify the video, never as evidence for its claims. Exclude promotions and unrelated links.
+- Include at least 3 distinct inline timestamp links in 핵심 요약 and 3-6 linked entries in 주요 타임라인, using the exact segment start times or note seconds: [MM:SS](https://www.youtube.com/watch?v=VIDEO_ID&t=SECONDS).
+- If the source does not support a detailed summary of the main arguments, return only ${INSUFFICIENT_CONTENT}. Never publish a disclaimer or guess at missing details.
 - Use exactly one inline timestamp per bullet. Two timestamps beside each other are not a range; avoid adjacent timestamp links like [03:07](...) [05:40](...). Put extra moments in 주요 타임라인 instead.
 - No blockquote > prefix. No generic takeaway or 실무 적용 sentences. Stay faithful to what the speaker actually says.
 
 Teaser-resolution requirements, very important:
 - Korean finance/news titles often hide the answer behind teaser phrases such as "이 주식", "이 종목", "이 섹터", "3가지", "딱 4개", "수혜주", "유망섹터".
 - In the summary, never use those teaser phrases as if they were the answer.
-- Resolve the actual named stock, company, sector, place, policy, number, or example from the transcript/description/geminiTimestampNotes.
+- Resolve the actual named stock, company, sector, place, policy, number, or example from the transcript or geminiTimestampNotes.
 - For stock recommendations, name the actual company/ticker/sector when the speaker names it. Separate direct speaker claims from your inference.
 - If the video never reveals the specific name, write "영상에서 구체명은 공개하지 않음" instead of repeating the teaser.
 
@@ -225,13 +241,23 @@ agents/summarizer.md:
 ${guidance}
 
 video JSON:
-${JSON.stringify(video, null, 2)}`;
+${JSON.stringify({
+  title: video.title,
+  videoId: video.videoId,
+  channelName: video.channelName,
+  transcriptSegments: video.transcriptSegments,
+  geminiTimestampNotes: video.geminiTimestampNotes
+})}`;
 
-  let markdown;
   try {
-    markdown = normalizeVideoMarkdown(cleanMarkdown(await callGeminiTextWithFallback(prompt, label)), video);
+    const first = cleanMarkdown(await callGeminiTextWithFallback(prompt, label));
+    if (first === INSUFFICIENT_CONTENT) {
+      console.warn(`Skipping ${video.videoId}: model reported insufficient video evidence`);
+      return null;
+    }
+    let markdown = normalizeVideoMarkdown(first, video);
 
-    if (hasResolvableTeaserPlaceholder(markdown)) {
+    if (hasUnresolvedTeaser(markdown.slice(markdown.indexOf('\n') + 1))) {
       console.log(`Retrying teaser resolution for: ${video.title || video.videoId}`);
       const retryText = await callGeminiTextWithFallback(`${prompt}
 
@@ -242,96 +268,14 @@ Rewrite the same markdown, preserving the required format, but replace every unr
       markdown = normalizeVideoMarkdown(cleanMarkdown(retryText), video);
     }
     markdown = await enforceTitleLanguage(markdown, video, prompt, label, spokenLanguage);
+    const issue = summaryQualityIssue(markdown, video, seenInsights);
+    if (!issue) return markdown;
+    console.warn(`Skipping ${video.videoId}: ${issue}`);
   } catch (err) {
-    console.warn(`Gemini summary fallback for ${video.videoId}: ${err.message}`);
+    console.warn(`Skipping ${video.videoId}: summary failed: ${err.message}`);
     recordFailure(label, { model: 'all', attempt: 99, message: err.message });
-    markdown = buildFallbackVideoMarkdown(video);
   }
-
-  return markdown;
-}
-
-function buildFallbackVideoMarkdown(video) {
-  const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
-  const title = titleFallback(video, detectSpokenLanguage(video));
-  const description = neutralizeFallbackTeasers(firstUsefulSentence(video.description) || '영상 설명에서 확인 가능한 세부 정보가 제한적입니다.');
-  const segments = selectFallbackTimelineSegments(video);
-
-  const lines = [
-    `## [${title}](${videoUrl})`,
-    '',
-    '**한 줄 인사이트**',
-    '',
-    `${description}`,
-    '',
-    '**핵심 요약**',
-    '',
-    'Gemini 응답이 제한되어 제목, 설명, 자막 조각을 기준으로 확인 가능한 내용만 보수적으로 정리했습니다.',
-    '',
-    description
-  ];
-
-  if (segments.length >= 3) {
-    lines.push('', `자막에서 의미가 비교적 분명한 구간은 [${formatCompactTimestamp(segments[0].seconds)}](${videoUrl}&t=${segments[0].seconds})부터 확인할 수 있습니다.`);
-    lines.push('', '**주요 타임라인**', '');
-    for (const segment of segments) {
-      lines.push(`- [${formatCompactTimestamp(segment.seconds)}](${videoUrl}&t=${segment.seconds}) ${segment.text}`);
-    }
-  } else {
-    lines.push('', '자막 조각이 충분하지 않아 제목과 설명 중심으로만 요약했습니다.');
-  }
-
-  return lines.join('\n').trim();
-}
-
-function selectFallbackTimelineSegments(video) {
-  const rawSegments = (video.transcriptSegments || [])
-    .map(segment => ({ seconds: segmentStartSeconds(segment.start), text: cleanSentence(segment.text) }))
-    .filter(segment => Number.isFinite(segment.seconds) && isUsefulTimelineText(segment.text));
-
-  if (rawSegments.length <= 6) return rawSegments;
-
-  const targetCount = Math.min(6, Math.max(3, Math.ceil(rawSegments.length / 80)));
-  const firstContentIndex = rawSegments.findIndex(segment => segment.seconds >= 30);
-  const candidates = rawSegments.slice(firstContentIndex >= 0 ? firstContentIndex : 0);
-  const selected = [];
-  const minGapSeconds = 90;
-  const stride = Math.max(1, Math.floor(candidates.length / targetCount));
-
-  for (let index = 0; index < candidates.length && selected.length < targetCount; index += stride) {
-    const segment = candidates[index];
-    if (selected.every(existing => Math.abs(existing.seconds - segment.seconds) >= minGapSeconds)) {
-      selected.push(segment);
-    }
-  }
-
-  for (const segment of candidates) {
-    if (selected.length >= targetCount) break;
-    if (selected.every(existing => Math.abs(existing.seconds - segment.seconds) >= minGapSeconds)) {
-      selected.push(segment);
-    }
-  }
-
-  return selected.sort((left, right) => left.seconds - right.seconds).slice(0, 6);
-}
-
-function isUsefulTimelineText(text) {
-  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
-  if (normalized.length < 12) return false;
-  if (/^(네|예|음|어|자|그|이제|근데|그래서|그리고|아니|맞습니다|그렇죠)[\s,.?!]*$/i.test(normalized)) return false;
-  if (/^(구독|좋아요|알림|댓글|촬영일시|출연 신청|광고 문의|도서 구매)/.test(normalized)) return false;
-  return /[가-힣A-Za-z0-9]/.test(normalized);
-}
-
-function neutralizeFallbackTeasers(text) {
-  return String(text || '')
-    .replace(/(?:'|"|‘|“)?이 주식(?:'|"|’|”)?/g, '영상에서 구체명은 공개하지 않음')
-    .replace(/(?:'|"|‘|“)?이 종목(?:'|"|’|”)?/g, '영상에서 구체명은 공개하지 않음')
-    .replace(/(?:'|"|‘|“)?이 섹터(?:'|"|’|”)?/g, '영상에서 구체 섹터명은 공개하지 않음');
-}
-
-function hasResolvableTeaserPlaceholder(markdown) {
-  return /(?:'|"|‘|“)?(이 주식|이 종목|이 섹터)(?:'|"|’|”)?/.test(markdown) && !/영상에서 구체명은 공개하지 않음/.test(markdown);
+  return null;
 }
 
 function detectSpokenLanguage(video) {
@@ -378,11 +322,8 @@ function titleMatchesLanguage(title, language) {
 }
 
 function titleFallback(video, language) {
-  if (language === 'en') {
-    const raw = String(video.title || '').replace(/[\[\]\n]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (/[A-Za-z]/.test(raw) && !/[가-힣]/.test(raw)) return raw;
-    return 'Video Summary';
-  }
+  const raw = normalizeHeadingTitle(video.title);
+  if (language === 'en' || /[가-힣]/.test(raw)) return raw || '영상 요약';
   const segments = Array.isArray(video.transcriptSegments) ? video.transcriptSegments : [];
   const text = `${video.description || ''} ${segments.map(segment => segment.text || '').join(' ')}`;
   const sentence = text.split(/(?<=[.!?。！？])\s+/).find(part => /[가-힣]/.test(part) && part.trim().length >= 8);
@@ -391,7 +332,7 @@ function titleFallback(video, language) {
 }
 
 function replaceVideoTitle(markdown, title) {
-  const safeTitle = String(title || '').replace(/[\[\]\n]/g, ' ').replace(/\s+/g, ' ').trim();
+  const safeTitle = normalizeHeadingTitle(title);
   return String(markdown || '').replace(/^##\s+\[[^\]]+\]\(([^)]+)\)/m, `## [${safeTitle}]($1)`);
 }
 
@@ -422,7 +363,7 @@ function normalizeVideoMarkdown(markdown, video) {
   let cleaned = markdown
     .replace(/^#\s+[^\n]*\n+/, '')
     .replace(/^###\s+📺[^\n]*\n+/m, '')
-    .replace(/\n---\s*$/g, '')
+    .replace(/^---[ \t]*$/gm, '')
     .trim();
 
   // Find the first H2 that links to this video. Drop every other H2 line —
@@ -460,40 +401,7 @@ function normalizeVideoMarkdown(markdown, video) {
       break;
     }
   }
-  cleaned = repairLines.join('\n');
-
-  cleaned = collapseTranscriptGapBoilerplate(cleaned, video);
-  return cleaned;
-}
-
-function collapseTranscriptGapBoilerplate(markdown, video) {
-  const hasTranscript = (video.transcriptSegments || []).length >= 3;
-  const hasGeminiNotes = (video.geminiTimestampNotes || []).length >= 3;
-  if (hasTranscript || hasGeminiNotes) return markdown;
-
-  let keptDisclaimer = false;
-  const lines = markdown
-    .split('\n')
-    .filter(line => {
-      if (!isTranscriptGapBoilerplate(line)) return true;
-      if (!keptDisclaimer && !line.trim().startsWith('-')) {
-        keptDisclaimer = true;
-        return true;
-      }
-      return false;
-    });
-
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function isTranscriptGapBoilerplate(line) {
-  const normalized = String(line || '').replace(/\s+/g, ' ').trim();
-  if (!normalized) return false;
-  if (/\]\(https:\/\/www\.youtube\.com\/watch\?v=/.test(normalized)) return false;
-
-  const mentionsTranscriptGap = /(자막|스크립트|타임라인).*(미제공|부재|없|제한적|확인 (?:불가|어렵)|파악하기 어렵)|(?:미제공|부재|없|제한적).*(자막|스크립트|타임라인)/.test(normalized);
-  const genericLimitation = /(상세한?|구체적인?) .*(확인 (?:불가|어렵)|파악하기 어렵|제공되지 않)/.test(normalized);
-  return mentionsTranscriptGap || genericLimitation;
+  return repairLines.join('\n');
 }
 
 function assembleDigest(digestTitle, entries) {
@@ -526,25 +434,6 @@ function findLatestRaw(dir) {
   return files.length ? path.join(dir, files[0].file) : null;
 }
 
-async function callGeminiWithFallback(text) {
-  const errors = [];
-
-  for (const model of modelsToTry) {
-    console.log(`Trying Gemini model: ${model}`);
-    try {
-      const response = await callGemini(model, text);
-      console.log(`Using Gemini model: ${model}`);
-      return response;
-    } catch (err) {
-      errors.push(`${model}: ${err.message}`);
-      if (!isMissingModelError(err) && !isQuotaError(err)) throw err;
-      console.warn(`${isQuotaError(err) ? 'Model quota exhausted' : 'Model unavailable'}, trying fallback: ${model}`);
-    }
-  }
-
-  throw new Error(`No configured Gemini model worked. Tried: ${modelsToTry.join(', ')}\n${errors.join('\n')}`);
-}
-
 async function callGeminiTextWithFallback(text, label) {
   const copilotText = await callCopilotTextWithFallback(text, geminiRequestTimeoutMs, label);
   if (copilotText !== null) return copilotText;
@@ -574,55 +463,34 @@ async function callGeminiTextWithFallback(text, label) {
   throw new Error(`No configured Gemini model returned usable text. Tried: ${modelsToTry.join(', ')}\n${errors.join('\n')}`);
 }
 
-async function enrichWithGeminiVideoTimestamps(items) {
-  if (process.env.GEMINI_YOUTUBE_FALLBACK === 'false') return items;
-
-  const maxVideos = Math.max(0, parseInt(process.env.GEMINI_YOUTUBE_FALLBACK_LIMIT || '2', 10) || 2);
-  let enriched = 0;
-  let quotaExhausted = false;
-  const output = [];
-
-  for (const item of items) {
-    const clone = { ...item };
-    const hasSegments = (clone.transcriptSegments || []).length >= 3;
-    if (!hasSegments && clone.videoId && enriched < maxVideos && !quotaExhausted) {
-      try {
-        clone.geminiTimestampNotes = await callGeminiVideoTimestampsWithFallback(clone);
-        if (clone.geminiTimestampNotes.length >= 3) {
-          enriched++;
-          console.log(`Added Gemini video timestamp fallback: ${clone.videoId} (${clone.geminiTimestampNotes.length} notes)`);
-        }
-      } catch (err) {
-        if (isQuotaError(err)) {
-          quotaExhausted = true;
-          console.warn(`Gemini video timestamp fallback paused after quota limit: ${err.message}`);
-        } else {
-          console.warn(`Gemini video timestamp fallback skipped for ${clone.videoId}: ${err.message}`);
-        }
-        clone.geminiTimestampNotes = [];
-      }
-    }
-    output.push(clone);
-  }
-
-  return output;
-}
-
 async function callGeminiVideoTimestampsWithFallback(video) {
   const errors = [];
+  let quotaFailures = 0;
+  let lastQuotaError;
   for (const model of modelsToTry) {
     try {
-      return await callGeminiVideoTimestamps(model, video);
+      try {
+        return await callGeminiVideoTimestamps(model, video);
+      } catch (err) {
+        if (!/input token count exceeds|maximum (?:number of )?input tokens/i.test(err.body || '')) throw err;
+        console.warn(`Retrying ${video.videoId} with lower visual resolution after the video token limit`);
+        return await callGeminiVideoTimestamps(model, video, { mediaResolution: 'MEDIA_RESOLUTION_LOW' });
+      }
     } catch (err) {
       errors.push(`${model}: ${err.message}`);
-      if (isQuotaError(err)) throw err;
-      if (!isMissingModelError(err) && !isVideoInputModelError(err)) throw err;
+      if (isQuotaError(err)) {
+        quotaFailures++;
+        lastQuotaError = err;
+      } else if (!isMissingModelError(err) && !isVideoInputModelError(err) && !(err.status >= 500)) {
+        throw err;
+      }
     }
   }
+  if (quotaFailures === modelsToTry.length) throw lastQuotaError;
   throw new Error(`No configured Gemini model worked for YouTube timestamp fallback. ${errors.join(' | ')}`);
 }
 
-async function callGeminiVideoTimestamps(model, video) {
+async function callGeminiVideoTimestamps(model, video, generationConfig) {
   const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
   const text = `Analyze this YouTube video and return Korean timestamp notes for a morning news digest.
 
@@ -636,19 +504,20 @@ Return JSON only, no markdown, with this exact shape:
 Requirements:
 - Create 5 to 8 notes when possible.
 - Use timestamps that actually correspond to the video.
-- Every seconds value must be within the video duration: ${Number.isFinite(video.duration) ? `${video.duration} seconds` : 'unknown'}.
-- Keep labels factual and specific: names, numbers, companies, policies, or claims.
-- Do not add generic advice.
+- Use distinct timestamps across the material parts of the video, not just the introduction.
+- Every seconds value must be within the video duration: ${video.duration > 0 ? `${video.duration} seconds` : 'unknown; use actual video times'}.
+- Include names, numbers, claims and the speaker's supporting reasoning or examples where available.
+- Use only details heard or seen in the video. If you cannot access the actual video or cannot substantiate three distinct points, return {"notes":[]}. Do not infer from the title.
 - Video title: ${video.title || ''}`;
 
   const response = await callGemini(model, text, [
     { file_data: { file_uri: videoUrl } },
     { text }
-  ]);
-  return normalizeTimestampNotes(extractJsonObject(extractText(response)).notes || [], video.videoId, video.duration);
+  ], generationConfig);
+  return normalizeTimestampNotes(extractJsonObject(extractText(response)).notes, video.videoId, video.duration);
 }
 
-async function callGemini(model, text, parts = [{ text }]) {
+async function callGemini(model, text, parts = [{ text }], generationConfig) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url, {
     method: 'POST',
@@ -663,7 +532,8 @@ async function callGemini(model, text, parts = [{ text }]) {
       ],
       generationConfig: {
         temperature: 0.2,
-        topP: 0.8
+        topP: 0.8,
+        ...generationConfig
       }
     })
   });
@@ -688,21 +558,26 @@ function extractJsonObject(text) {
 
 function normalizeTimestampNotes(notes, videoId, duration) {
   const maxSeconds = Number.isFinite(duration) && duration > 0 ? Math.floor(duration) : null;
-  return notes
-    .map(note => {
-      const seconds = Number.isFinite(note.seconds) ? Math.max(0, Math.floor(note.seconds)) : parseTimestamp(note.time);
-      const label = String(note.label || '').replace(/\s+/g, ' ').trim();
-      if (!Number.isFinite(seconds) || !label) return null;
-      if (maxSeconds !== null && seconds > maxSeconds) return null;
-      return {
-        time: formatCompactTimestamp(seconds),
-        seconds,
-        label,
-        url: `https://www.youtube.com/watch?v=${videoId}&t=${seconds}`
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 8);
+  const usable = [];
+  const times = new Set();
+  const labels = new Set();
+  for (const note of Array.isArray(notes) ? notes : []) {
+    if (!note) continue;
+    const seconds = Number.isFinite(note.seconds) ? Math.floor(note.seconds) : parseTimestamp(note.time);
+    const label = String(note.label || '').replace(/\s+/g, ' ').trim();
+    if (!Number.isFinite(seconds) || seconds < 0 || (maxSeconds !== null && seconds > maxSeconds)) continue;
+    if (label.length < 12 || labels.has(label) || times.has(seconds)) continue;
+    times.add(seconds);
+    labels.add(label);
+    usable.push({
+      time: formatCompactTimestamp(seconds),
+      seconds,
+      label,
+      url: `https://www.youtube.com/watch?v=${videoId}&t=${seconds}`
+    });
+    if (usable.length === 8) break;
+  }
+  return usable.sort((a, b) => a.seconds - b.seconds);
 }
 
 function parseTimestamp(value) {
@@ -711,17 +586,6 @@ function parseTimestamp(value) {
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   return NaN;
-}
-
-function segmentStartSeconds(value) {
-  if (Number.isFinite(value)) return Math.max(0, Math.floor(value));
-  return parseTimestamp(value);
-}
-
-function firstUsefulSentence(text) {
-  const cleaned = cleanSentence(text);
-  if (!cleaned) return '';
-  return cleaned.split(/(?<=[.!?。！？])\s+/).find(sentence => sentence.length >= 12) || cleaned.slice(0, 180);
 }
 
 function cleanSentence(text) {
@@ -761,7 +625,9 @@ function isRetryableGeminiTextError(err) {
 }
 
 function extractText(response) {
-  const parts = response?.candidates?.[0]?.content?.parts || [];
+  const candidate = response?.candidates?.[0];
+  if (candidate?.finishReason === 'MAX_TOKENS') throw new Error('Gemini response did not contain text suitable for publication: response truncated');
+  const parts = candidate?.content?.parts?.filter(part => !part.thought) || [];
   const text = parts.map(part => part.text || '').join('\n').trim();
   if (!text) {
     throw new Error(`Gemini response did not contain text: ${JSON.stringify(response).slice(0, 1000)}`);

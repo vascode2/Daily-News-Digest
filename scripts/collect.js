@@ -8,6 +8,7 @@
 
 import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -115,8 +116,10 @@ fs.mkdirSync(tmpDir, { recursive: true });
 // so yt-dlp can use authenticated cookies and bypass anonymous-access restrictions.
 let cookiesFile = null;
 if (process.env.YOUTUBE_COOKIES_B64) {
-  cookiesFile = path.join(tmpDir, 'cookies.txt');
-  fs.writeFileSync(cookiesFile, Buffer.from(process.env.YOUTUBE_COOKIES_B64, 'base64'));
+  const cookiesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'digest-cookies-'));
+  process.on('exit', () => fs.rmSync(cookiesDir, { recursive: true, force: true }));
+  cookiesFile = path.join(cookiesDir, 'cookies.txt');
+  fs.writeFileSync(cookiesFile, Buffer.from(process.env.YOUTUBE_COOKIES_B64, 'base64'), { mode: 0o600 });
   console.log(`🍪 Using YouTube cookies from env (${fs.statSync(cookiesFile).size} bytes)`);
 
   // Cookie-expiry check: Netscape format columns are
@@ -192,7 +195,8 @@ if (ytdlpCheck.error || ytdlpCheck.status !== 0) {
 const startStrYtdlp = startStr.replace(/-/g, '');
 const endStrYtdlp = endStr.replace(/-/g, '');
 const youtubeClientArgs = [
-  '--extractor-args', 'youtube:player_client=default,web,android,ios,tv;lang=ko',
+  '--js-runtimes', 'node',
+  '--extractor-args', 'youtube:player_client=default,web,android,ios,tv',
   '--add-header', 'Accept-Language: ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7'
 ];
 
@@ -203,7 +207,8 @@ const youtubeClientArgs = [
 // quickly trips YouTube's HTTP 429 rate limiter. The 429 then cascades to later
 // videos in the same run, producing the recurring "자막 미제공" gaps — especially on
 // prolific channels (e.g. 머니인사이드) that post several long videos per day.
-const SUBTITLE_LANG_TIERS = ['ko-orig,ko', 'en,en-orig'];
+const SUBTITLE_LANG_TIERS = ['ko-orig,ko', 'en-orig,en'];
+const captionLanguages = SUBTITLE_LANG_TIERS.join(',').split(',');
 // Optional outbound proxy. YouTube blocks caption/timedtext downloads from many
 // datacenter IP ranges (e.g. GitHub Actions runners), so yt-dlp returns no
 // subtitles there even though the same request succeeds from a residential IP.
@@ -213,16 +218,7 @@ const SUBTITLE_LANG_TIERS = ['ko-orig,ko', 'en,en-orig'];
 const proxyUrl = (process.env.YOUTUBE_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || '').trim();
 const proxyArgs = proxyUrl ? ['--proxy', proxyUrl] : [];
 if (proxyUrl) {
-  console.log(`🌐 Routing yt-dlp/fetch through proxy: ${proxyUrl.replace(/\/\/[^@]*@/, '//***@')}`);
-  // Best-effort: route Node's global fetch (undici) through the same proxy so the
-  // direct timedtext metadata fallback also benefits. Silently ignored if undici
-  // isn't requireable on this runtime.
-  try {
-    const undici = require('undici');
-    undici.setGlobalDispatcher(new undici.ProxyAgent(proxyUrl));
-  } catch {
-    // global fetch will use a direct connection; yt-dlp --proxy still applies.
-  }
+  console.log('🌐 YouTube proxy enabled');
 }
 
 const channelSource = (process.env.DIGEST_CHANNEL_SOURCE || 'yt-dlp').toLowerCase();
@@ -349,73 +345,71 @@ async function fetchChannel(channelEntry) {
 
     matched++;
 
-    let transcript = '';
-    let transcriptSegments = [];
-    let hasTranscript = false;
-    let transcriptSource = '';
+    const captionFailures = new Set();
+    const fetchSubtitles = async (langSpec, authArgs = []) => {
+      const result = await runCommand('yt-dlp', [
+        ...authArgs,
+        ...proxyArgs,
+        '--write-auto-sub',
+        '--write-sub',
+        '--sub-lang', langSpec,
+        '--sub-format', 'json3/vtt',
+        '--skip-download',
+        '--ignore-no-formats-error',
+        '--retries', '2',
+        '--extractor-retries', '3',
+        '--sleep-subtitles', '1',
+        ...youtubeClientArgs,
+        '--no-warnings',
+        '-o', path.join(tmpDir, '%(id)s.%(ext)s'),
+        videoUrl
+      ], { timeout: 60000 });
 
-    const fetchSubtitles = (langSpec, authArgs = []) => runCommand('yt-dlp', [
-      ...authArgs,
-      ...proxyArgs,
-      '--write-auto-sub',
-      '--write-sub',
-      '--sub-lang', langSpec,
-      '--sub-format', 'json3/srv3/vtt/best',
-      '--skip-download',
-      '--ignore-no-formats-error',
-      '--retries', '10',
-      '--extractor-retries', '3',
-      '--sleep-subtitles', '1',
-      ...youtubeClientArgs,
-      '--no-warnings',
-      '-o', path.join(tmpDir, `%(id)s.%(ext)s`),
-      videoUrl
-    ], { timeout: 60000 });
+      for (const code of result.stderr.match(/\b(?:401|403|429)\b/g) || []) captionFailures.add(`HTTP ${code}`);
+      if (result.stderr.includes('Process timed out')) captionFailures.add('yt-dlp timeout');
+      if (result.status !== 0 && captionFailures.size === 0) captionFailures.add('yt-dlp failed');
 
-    const readSubtitleFiles = () => sortSubtitleFiles(fs.readdirSync(tmpDir).filter(f =>
-      f.startsWith(videoId) && /\.(json3|srv3|vtt|xml)$/.test(f)
-    ));
+      const files = sortSubtitleFiles(fs.readdirSync(tmpDir).filter(f => f.startsWith(`${videoId}.`) && /\.(json3|vtt)$/.test(f)));
+      let usable = null;
+      for (const file of files) {
+        const subtitlePath = path.join(tmpDir, file);
+        try {
+          if (!usable) {
+            const text = fs.readFileSync(subtitlePath, 'utf8');
+            const segments = file.endsWith('.json3') ? parseJSON3Segments(text) : parseVTTSegments(text);
+            usable = usableCaption(segments, file);
+            if (!usable) captionFailures.add('empty or insufficient subtitle track');
+          }
+        } finally {
+          fs.rmSync(subtitlePath, { force: true });
+        }
+      }
+      return usable;
+    };
 
-    // Try Korean first, then widen to English only if needed. Stop at the first tier
-    // that yields subtitle files so we never fetch more tracks than necessary.
-    let subtitleFiles = [];
+    // A downloaded file is not necessarily usable. Try the other language or
+    // authentication mode before falling back to direct analysis.
+    let captions = null;
     for (const langSpec of SUBTITLE_LANG_TIERS) {
-      await fetchSubtitles(langSpec, cookieArgs);
-      subtitleFiles = readSubtitleFiles();
-
-      if (subtitleFiles.length === 0 && cookieArgs.length > 0) {
-        // Cookies returned nothing; try anonymous fallback for public auto-subs.
-        await fetchSubtitles(langSpec);
-        subtitleFiles = readSubtitleFiles();
+      captions = await fetchSubtitles(langSpec, cookieArgs);
+      if (!captions && cookieArgs.length > 0 && !captionFailures.has('HTTP 429')) {
+        captions = await fetchSubtitles(langSpec);
       }
-
-      if (subtitleFiles.length > 0) break;
+      if (captions || captionFailures.has('HTTP 429')) break;
     }
 
-    if (subtitleFiles.length > 0) {
-      const subtitleFile = subtitleFiles[0];
-      const subtitleContent = fs.readFileSync(path.join(tmpDir, subtitleFile), 'utf8');
-      transcriptSegments = subtitleFile.endsWith('.json3')
-        ? parseJSON3Segments(subtitleContent)
-        : parseVTTSegments(subtitleContent);
-      transcript = transcriptSegments.map(s => s.text).join(' ').replace(/\s+/g, ' ').trim();
-      hasTranscript = transcriptSegments.length >= 3 && transcript.length > 100;
-      transcriptSource = subtitleFile;
-      subtitleFiles.forEach(f => { try { fs.unlinkSync(path.join(tmpDir, f)); } catch {} });
+    let perVideoInfo = null;
+    if (!captions && !captionFailures.has('HTTP 429')) {
+      // RSS/listing entries may not include caption URLs or video duration.
+      const cachedEntries = subtitleMetadataEntries(video);
+      if (cachedEntries.length === 0) perVideoInfo = await fetchVideoInfoDict(videoUrl, cookieArgs);
+      captions = await fetchTranscriptFromMetadata(
+        perVideoInfo ? subtitleMetadataEntries(perVideoInfo) : cachedEntries, captionFailures
+      );
     }
 
-    if (!hasTranscript) {
-      // Per-video --dump-json: channel-listing entries don't include subtitles/automatic_captions,
-      // so fetch the full info_dict for this single video to populate the metadata-URL pool.
-      const perVideoInfo = await fetchVideoInfoDict(videoUrl, cookieArgs);
-      const fallback = await fetchTranscriptFromMetadata(perVideoInfo || video);
-      if (fallback.transcriptSegments.length > 0) {
-        transcriptSegments = fallback.transcriptSegments;
-        transcript = transcriptSegments.map(s => s.text).join(' ').replace(/\s+/g, ' ').trim();
-        hasTranscript = transcriptSegments.length >= 3 && transcript.length > 100;
-        transcriptSource = fallback.source;
-      }
-    }
+    const transcript = captions?.transcript || '';
+    const hasTranscript = Boolean(captions);
 
     if (requiredKeywords.length > 0 && !matchesKeywords(video, transcript, requiredKeywords)) {
       push(`  ⏭️  Skipped (no follow keyword): ${video.title}`);
@@ -436,15 +430,18 @@ async function fetchChannel(channelEntry) {
       title: video.title || 'Untitled',
       views: video.view_count || 0,
       uploadDate: uploadDateStr,
-      duration: video.duration || 0,
-      transcript: transcript || video.description || '',
-      transcriptSegments,
+      duration: video.duration || perVideoInfo?.duration || 0,
+      transcript,
+      transcriptSegments: captions?.segments || [],
       description: video.description || '',
       hasTranscript
     });
     savedThisChannel++;
 
-    push(`  📝 [${uploadDateStr}] ${video.title} ${hasTranscript ? `(${transcriptSegments.length} transcript segments via ${transcriptSource})` : '(desc only)'}`);
+    const captionStatus = captions
+      ? `${captions.segments.length} transcript segments via ${captions.source}`
+      : `no usable captions: ${[...captionFailures].join(', ') || 'no supported tracks returned'}`;
+    push(`  📝 [${uploadDateStr}] ${video.title} (${captionStatus})`);
   }
 
   if (matched === 0) push(`  ⏭️  No videos in range`);
@@ -684,30 +681,38 @@ function shouldSkipRestrictedVideo(video) {
   );
 }
 
-async function fetchTranscriptFromMetadata(video) {
-  for (const entry of subtitleMetadataEntries(video)) {
+function usableCaption(segments, source) {
+  if (segments.length < 3) return null;
+  const transcript = segments.map(s => s.text).join(' ');
+  return transcript.length > 100 ? { segments, transcript, source } : null;
+}
+
+async function fetchTranscriptFromMetadata(entries, failures) {
+  for (const { url, lang, ext } of entries) {
     try {
-      const res = await fetch(entry.url, {
+      const res = await fetch(url, {
         headers: {
           'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
           'User-Agent': 'Mozilla/5.0'
-        }
+        },
+        signal: AbortSignal.timeout(8000)
       });
-      if (!res.ok) continue;
-      const text = await res.text();
-      const isJson3 = entry.ext === 'json3' || entry.url.includes('fmt=json3') || text.trimStart().startsWith('{');
-      const segments = isJson3
-        ? parseJSON3Segments(text)
-        : parseVTTSegments(text);
-      if (segments.length >= 3) {
-        return { transcriptSegments: segments, source: `${entry.lang}.${entry.ext || 'auto'} timedtext` };
+      if (!res.ok) {
+        failures.add(`timedtext HTTP ${res.status}`);
+        if (res.status === 429) break;
+        continue;
       }
-    } catch {
-      // Try the next available caption URL.
+      const text = await res.text();
+      const segments = ext === 'json3' ? parseJSON3Segments(text) : parseVTTSegments(text);
+      const captions = usableCaption(segments, `${lang}.${ext} timedtext`);
+      if (captions) return captions;
+      failures.add('empty or insufficient timedtext track');
+    } catch (err) {
+      failures.add(err.name === 'TimeoutError' ? 'timedtext timeout' : 'timedtext request failed');
     }
   }
 
-  return { transcriptSegments: [], source: '' };
+  return null;
 }
 
 async function fetchVideoInfoDict(videoUrl, authArgs = []) {
@@ -717,12 +722,8 @@ async function fetchVideoInfoDict(videoUrl, authArgs = []) {
     ...proxyArgs,
     '--dump-single-json',
     '--skip-download',
-    '--write-auto-sub',
-    '--write-sub',
-    '--sub-lang', 'ko-orig,ko,en',
     '--ignore-no-formats-error',
-    '--extractor-args', 'youtube:player_client=default,web,android,ios,tv;lang=ko',
-    '--add-header', 'Accept-Language: ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+    ...youtubeClientArgs,
     '--no-warnings',
     videoUrl
   ], { timeout: 60000, maxBuffer: 50 * 1024 * 1024 });
@@ -745,38 +746,17 @@ function subtitleMetadataEntries(video) {
 
   for (const pool of pools) {
     for (const [lang, items] of Object.entries(pool)) {
-      if (!Array.isArray(items)) continue;
-      for (const item of items) {
-        if (!item?.url) continue;
-        const ext = item.ext
-          || (item.url.includes('fmt=json3') ? 'json3'
-            : item.url.includes('fmt=srv3') ? 'srv3'
-            : item.url.includes('fmt=vtt') ? 'vtt'
-            : '');
-        entries.push({ lang, ext, url: item.url });
+      if (!['ko-orig', 'ko', 'en-orig', 'en'].includes(lang) || !Array.isArray(items)) continue;
+      for (const ext of ['json3', 'vtt']) {
+        const item = items.find(track => track?.url && track.ext === ext);
+        if (item) entries.push({ lang, ext, url: item.url });
       }
     }
   }
 
   return entries.sort((a, b) =>
-    subtitleLanguageRank(a.lang) - subtitleLanguageRank(b.lang) ||
-    subtitleFormatRank(a.ext) - subtitleFormatRank(b.ext)
+    captionLanguages.indexOf(a.lang) - captionLanguages.indexOf(b.lang)
   );
-}
-
-function subtitleLanguageRank(lang) {
-  if (lang === 'ko-orig') return 0;
-  if (lang === 'ko' || lang.startsWith('ko-') || lang.startsWith('ko.')) return 1;
-  if (lang === 'en' || lang.startsWith('en-') || lang.startsWith('en.')) return 2;
-  if (lang === 'ja' || lang.startsWith('ja-') || lang.startsWith('ja.')) return 3;
-  return 9;
-}
-
-function subtitleFormatRank(ext) {
-  if (ext === 'json3') return 0;
-  if (ext === 'srv3') return 1;
-  if (ext === 'vtt') return 2;
-  return 3;
 }
 
 function parseChannelLine(line) {
@@ -857,12 +837,7 @@ function matchesKeywords(video, transcript, requiredKeywords) {
 }
 
 function sortSubtitleFiles(files) {
-  const languageRank = (file) => {
-    if (file.includes('.ko-orig.')) return 0;
-    if (file.includes('.ko.')) return 1;
-    if (file.includes('.en.')) return 2;
-    return 9;
-  };
+  const languageRank = file => captionLanguages.indexOf(file.split('.')[1]);
 
   const formatRank = (file) => file.endsWith('.json3') ? 0 : 1;
 
@@ -938,7 +913,7 @@ function parseVTTSegments(vtt) {
     if (tsIdx < 0) continue;
 
     const timeLine = lines[tsIdx];
-    const m = timeLine.match(/^(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+-->\s+(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)/);
+    const m = timeLine.match(/^((?:\d{2,}:)?\d{2}:\d{2}(?:\.\d{3})?)\s+-->\s+((?:\d{2,}:)?\d{2}:\d{2}(?:\.\d{3})?)/);
     if (!m) continue;
 
     const text = lines
@@ -951,8 +926,9 @@ function parseVTTSegments(vtt) {
 
     if (!text) continue;
 
-    const start = m[1].split('.')[0];
-    const end = m[2].split('.')[0];
+    const normalizeTime = value => value.split('.')[0].padStart(8, '00:');
+    const start = normalizeTime(m[1]);
+    const end = normalizeTime(m[2]);
     const dedupKey = `${start}|${text}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
@@ -974,7 +950,7 @@ function parseJSON3Segments(jsonText) {
     return segments;
   }
 
-  for (const event of data.events || []) {
+  for (const event of Array.isArray(data?.events) ? data.events : []) {
     if (!Array.isArray(event.segs) || !Number.isFinite(event.tStartMs)) continue;
 
     const text = event.segs

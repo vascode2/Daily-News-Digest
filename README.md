@@ -75,6 +75,7 @@ Manual workflows are also available:
    | `COPILOT_MODEL` | `gemini-4-hydrogen,gemini-3.8-flash,claude-sonnet-5.5,claude-haiku-5.5` — Copilot chain tried in order before Gemini |
    | `COPILOT_MAX_TOKENS` | `8192` — Copilot output budget (reasoning + answer); truncated responses are rejected |
    | `GEMINI_MODEL` | `gemini-3.5-flash` preferred; falls back to `gemini-3.7-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-2.5-flash` → `gemini-2.5-flash-lite` → `gemini-2.0-flash` if unavailable |
+   | `GEMINI_YOUTUBE_FALLBACK_LIMIT` | Unset: attempt direct video analysis for every video without usable captions, subject to API quota. Set to `0` to disable or a positive number to cap attempts. |
 
    Override the chain via `GEMINI_FALLBACK_MODELS` (comma-separated). Summarization uses the Copilot chain first when `COPILOT_API_TOKEN` is set, then Gemini (`npm run summarize` needs Copilot token or `GEMINI_API_KEY`).
 
@@ -122,6 +123,8 @@ In PowerShell, quote the handle: `--channel '@3protv'`.
 ## Troubleshooting
 
 **No videos collected** usually means either no watched channels uploaded yesterday, a handle is wrong, or YouTube cookies expired.
+
+**Collected videos missing from the digest** means usable captions or direct video analysis were unavailable, or the generated summary did not pass the quality check. The digest reports the number excluded. It never substitutes the title and description for the video's content. If no collected video passes, the previous digest is left unchanged.
 
 **Notion page not appearing** usually means the Notion parent page has not been shared with the integration token used by `NOTION_TOKEN`.
 
