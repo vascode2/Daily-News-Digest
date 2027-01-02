@@ -50,9 +50,9 @@ for (const block of blocks) {
   }
 }
 
-if (blocks.length === 0) {
+if (blocks.length === 0 && !/^## 시장 브리핑$/m.test(content)) {
   issues.push({ level: 'WARNING', check: 'no_videos', detail: 'No video summaries met the publication standard' });
-} else if (!/^###\s+📺\s+/m.test(content)) {
+} else if (blocks.length > 0 && !/^###\s+📺\s+/m.test(content)) {
   issues.push({ level: 'ERROR', check: 'structure', detail: 'Missing channel heading' });
 }
 

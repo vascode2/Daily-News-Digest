@@ -57,8 +57,9 @@ const summaries = fs.readFileSync(summariesFile, 'utf8');
 const compareMethod = (process.env.DIGEST_COMPARE_METHOD || '').trim();
 
 // New format: channels are h3 with `### 📺 @handle`, videos are h2 with `## [Title](url)`
-const channelCount = (summaries.match(/^###\s+📺\s+/gm) || []).length;
-const videoCount = (summaries.match(/^##\s+\[/gm) || []).length;
+const briefing = summaries.match(/^시장 브리핑 분석 영상: (\d+)개 \((\d+)채널,/m);
+const channelCount = (summaries.match(/^###\s+📺\s+/gm) || []).length + Number(briefing?.[2] || 0);
+const videoCount = (summaries.match(/^##\s+\[/gm) || []).length + Number(briefing?.[1] || 0);
 
 // Pipeline stats: collected, accepted, excluded, and review warnings.
 let collectedCount = 0;

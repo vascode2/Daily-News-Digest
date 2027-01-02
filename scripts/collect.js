@@ -166,6 +166,16 @@ const channels = mode === 'channel'
       .map(parseChannelLine)
       .filter(Boolean);
 
+if (mode === 'multi' && startStr === endStr) {
+  const marketHandles = fs.readFileSync(path.join(ROOT, 'config', 'market-channels.txt'), 'utf8')
+    .split('\n').map(parseChannelLine).filter(Boolean);
+  for (const { handle } of marketHandles) {
+    const existing = channels.find(entry => entry.handle === handle);
+    if (existing) Object.assign(existing, { marketBriefing: true, requiredKeywords: [] });
+    else channels.push({ handle, marketBriefing: true, requiredKeywords: [] });
+  }
+}
+
 const keywords = mode === 'channel'
   ? []  // no keyword filter in single-channel mode
   : (fs.existsSync(keywordsFile)
@@ -250,28 +260,70 @@ async function fetchChannel(channelEntry) {
   push(`Fetching ${handle}${requiredKeywords.length ? ` (follow filter: ${requiredKeywords.join(', ')})` : ''}...`);
 
   let videos = [];
-  const preferWeb = channelSource === 'web';
-  const preferRss = channelSource === 'rss';
+  const marketBriefing = channelEntry.marketBriefing === true;
+  let marketIncomplete = false;
+  const preferWeb = !marketBriefing && channelSource === 'web';
+  const preferRss = !marketBriefing && channelSource === 'rss';
   if (preferWeb) {
     videos = await fetchChannelPageVideos(handle, push);
   } else if (preferRss) {
     videos = await fetchRssVideos(handle, push);
   }
 
-  const fetchList = (authArgs = []) => runCommand('yt-dlp', [
+  const fetchList = (authArgs = [], tabUrl = url) => runCommand('yt-dlp', [
     ...authArgs,
     ...proxyArgs,
     '--dump-json',
     '--skip-download',
     '--ignore-no-formats-error',
     ...youtubeClientArgs,
-    '--playlist-end', String(PLAYLIST_END),
+    ...(marketBriefing
+      ? tabUrl.endsWith('/streams') ? ['--playlist-end', '150'] : ['--dateafter', startStrYtdlp, '--break-on-reject']
+      : ['--playlist-end', String(PLAYLIST_END)]),
     '--ignore-errors',
     '--no-warnings',
-    url
+    tabUrl
   ], { timeout: 180000, maxBuffer: 200 * 1024 * 1024 });
 
-  if (videos.length === 0) {
+  if (marketBriefing) {
+    const byId = new Map();
+    for (const tab of ['videos', 'shorts', 'streams']) {
+      const tabUrl = `https://www.youtube.com/${handle}/${tab}`;
+      let result = await fetchList(cookieArgs, tabUrl);
+      if (cookieArgs.length && result.status !== 101 && !result.stdout.trim()) result = await fetchList([], tabUrl);
+      if (result.status !== 0 && result.status !== 101) {
+        marketIncomplete = true;
+        push(`  ⚠️  Market listing not fully available: ${handle}/${tab}`);
+      }
+      let undated = 0;
+      let scanned = 0;
+      let reachedOlder = false;
+      for (const line of result.stdout.split('\n')) {
+        if (!line) continue;
+        try {
+          const video = JSON.parse(line);
+          scanned++;
+          if (video.upload_date < startStrYtdlp && !['is_upcoming', 'is_live'].includes(video.live_status)) reachedOlder = true;
+          if (video.id && video.upload_date) byId.set(video.id, video);
+          else if (video.id) undated++;
+        } catch {
+          // Ignore non-JSON yt-dlp output.
+        }
+      }
+      if (undated || (tab === 'streams' && scanned >= 150 && !reachedOlder)) {
+        marketIncomplete = true;
+        push(`  ⚠️  ${handle}/${tab}: complete date coverage could not be confirmed`);
+      }
+    }
+    // RSS supplies recent uploads if yt-dlp could not resolve their dates.
+    for (const video of await fetchRssVideos(handle, push)) {
+      if (byId.has(video.id) || video.upload_date !== startStrYtdlp) continue;
+      const info = await fetchVideoInfoDict(`https://www.youtube.com/watch?v=${video.id}`, cookieArgs);
+      if (info) byId.set(video.id, { ...video, ...info, upload_date: info.upload_date || video.upload_date });
+      else marketIncomplete = true;
+    }
+    videos = [...byId.values()];
+  } else if (videos.length === 0) {
     if (preferWeb) push('  ↪️  Channel page parse empty/failed; retrying channel metadata with yt-dlp');
     if (preferRss) push('  ↪️  RSS feed empty/failed; retrying channel metadata with yt-dlp');
 
@@ -313,7 +365,7 @@ async function fetchChannel(channelEntry) {
 
   if (videos.length === 0) {
     push(`  ⏭️  No videos in metadata response`);
-    return { handle, videos: out, log };
+    return { handle, videos: out, log, marketIncomplete };
   }
   push(`  → Got ${videos.length} videos with full metadata`);
   if (videos[0]) push(`     newest upload_date: ${videos[0].upload_date} (target: ${startStrYtdlp}..${endStrYtdlp})`);
@@ -322,7 +374,7 @@ async function fetchChannel(channelEntry) {
   let savedThisChannel = 0;
 
   for (const video of videos) {
-    const cap = mode === 'channel' ? limit : maxPerChannel;
+    const cap = marketBriefing ? 0 : mode === 'channel' ? limit : maxPerChannel;
     if (cap > 0 && savedThisChannel >= cap) {
       push(`  🛑 Reached cap of ${cap} videos for this channel`);
       break;
@@ -334,11 +386,19 @@ async function fetchChannel(channelEntry) {
     const uploadDate = video.upload_date;
     if (!uploadDate) continue;
     if (mode !== 'channel') {
-      if (uploadDate < startStrYtdlp) break;
+      if (uploadDate < startStrYtdlp) {
+        if (marketBriefing) continue;
+        break;
+      }
       if (uploadDate > endStrYtdlp) continue;
     }
 
-    if (shouldSkipRestrictedVideo(video)) {
+    const restricted = marketBriefing
+      ? video.is_private || video.needs_subscription || video.is_members_only ||
+        ['private', 'subscriber_only', 'premium_only', 'needs_auth', 'unlisted'].includes(video.availability) ||
+        ['is_live', 'is_upcoming'].includes(video.live_status)
+      : shouldSkipRestrictedVideo(video);
+    if (restricted) {
       push(`  ⏭️  Skipped (restricted/members-only): ${video.title}`);
       continue;
     }
@@ -416,7 +476,7 @@ async function fetchChannel(channelEntry) {
       continue;
     }
 
-    if (keywords.length > 0 && !matchesKeywords(video, transcript, keywords)) {
+    if (!marketBriefing && keywords.length > 0 && !matchesKeywords(video, transcript, keywords)) {
       push(`  ⏭️  Skipped (no keyword): ${video.title}`);
       continue;
     }
@@ -425,6 +485,7 @@ async function fetchChannel(channelEntry) {
 
     out.push({
       channel: handle,
+      ...(marketBriefing ? { marketBriefing: true } : {}),
       channelName: video.channel || video.uploader || handle,
       videoId,
       title: video.title || 'Untitled',
@@ -445,7 +506,7 @@ async function fetchChannel(channelEntry) {
   }
 
   if (matched === 0) push(`  ⏭️  No videos in range`);
-  return { handle, videos: out, log };
+  return { handle, videos: out, log, marketIncomplete };
 }
 
 async function fetchChannelPageVideos(handle, push) {
@@ -865,6 +926,10 @@ async function runWithConcurrency(items, n, taskFn) {
 }
 
 const channelResults = await runWithConcurrency(channels, concurrency, fetchChannel);
+const marketCoverage = channelResults.filter(result => result.marketIncomplete).map(result => result.handle);
+if (channels.some(channel => channel.marketBriefing)) {
+  fs.writeFileSync(path.join(tmpDir, `market-coverage-${key}.json`), JSON.stringify(marketCoverage));
+}
 
 // Print logs in original channel order so output stays readable
 const results = [];

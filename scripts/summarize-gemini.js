@@ -185,15 +185,72 @@ for (const [index, rawVideo] of rawItems.entries()) {
   flushNotifyState();
 }
 
+const marketEntries = videoSummaries.filter(({ video }) => video.marketBriefing);
+const regularEntries = videoSummaries.filter(({ video }) => !video.marketBriefing);
+const marketTotal = rawItems.filter(video => video.marketBriefing).length;
+let marketBriefing = '';
+if (marketEntries.length) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      marketBriefing = await summarizeMarket(marketEntries, marketTotal);
+      break;
+    } catch (err) {
+      recordFailure('시장 브리핑', { model: 'all', attempt, message: err.message });
+      console.warn(`Market briefing attempt ${attempt} failed: ${err.message}`);
+    }
+  }
+  if (!marketBriefing) {
+    finishNotifyState();
+    process.exit(1);
+  }
+}
 finishNotifyState();
 
-const markdown = videoSummaries.length
-  ? assembleDigest(title, videoSummaries)
+const marketCoverageFile = path.join(tmpDir, `market-coverage-${key}.json`);
+const incompleteMarkets = fs.existsSync(marketCoverageFile)
+  ? JSON.parse(fs.readFileSync(marketCoverageFile, 'utf8')) : [];
+const coverageNotice = incompleteMarkets.length
+  ? `시장 브리핑 수집 안내: ${incompleteMarkets.join(', ')}의 일부 영상은 수집 여부를 확인하지 못했습니다.` : '';
+const markdown = regularEntries.length || marketBriefing
+  ? assembleDigest(title, regularEntries, [marketBriefing, coverageNotice].filter(Boolean).join('\n\n'))
   : `${title}\n\n${rawItems.length ? '발행 기준을 충족한 영상 요약이 없습니다.' : '수집 조건에 맞는 공개 영상이 없습니다.'}`;
-console.log(`Video summaries: ${videoSummaries.length} published candidates, ${rawItems.length - videoSummaries.length} skipped`);
+const publishedCount = regularEntries.length + (marketBriefing ? marketEntries.length : 0);
+console.log(`Video summaries: ${publishedCount} published candidates, ${rawItems.length - publishedCount} skipped`);
 
 fs.writeFileSync(outputFile, markdown.endsWith('\n') ? markdown : `${markdown}\n`);
 console.log(`Saved: ${outputFile}`);
+
+async function summarizeMarket(entries, total) {
+  const evidence = entries.map(({ video, summary }) => ({
+    id: video.videoId, channel: video.channelName, summary
+  }));
+  const prompt = `Write one Korean daily market briefing using all of the grounded video summaries below.
+Return JSON only: {"paragraphs":[{"text":"Korean prose", "sources":["video ID"]}]}.
+Combine the two channels across topics instead of listing videos. Write up to five substantive paragraphs (aim for 3–5 when there is sufficient material). Merge repeated coverage without losing important figures, causal reasoning, or disagreements. Prioritize the Fed, US economy and stocks, then meaningful developments in Korea and other economies, rates, currencies, and global stock markets. Do not force topics without source evidence. Clearly distinguish confirmed facts from forecasts, speaker opinions, and unresolved disagreements. Use Korean even for English sources. Each paragraph must cite supporting IDs from the evidence. No headings, lists, raw links, or claims outside the evidence.
+
+Evidence:
+${JSON.stringify(evidence)}`;
+  const { paragraphs } = extractJsonObject(await callGeminiTextWithFallback(prompt, '시장 브리핑'));
+  if (!Array.isArray(paragraphs) || !paragraphs.length || paragraphs.length > 5) {
+    throw new Error('Invalid market briefing paragraph count');
+  }
+  const validIds = new Set(evidence.map(({ id }) => id));
+  const body = paragraphs.map(paragraph => {
+    const text = String(paragraph?.text || '').replace(/\s+/g, ' ').trim();
+    const ids = [...new Set(Array.isArray(paragraph?.sources) ? paragraph.sources : [])];
+    if (!/[가-힣]/.test(text) || /^(?:[#>]|[*-]\s|\d+\.\s)|https?:\/\//.test(text) ||
+        !ids.length || ids.some(id => !validIds.has(id))) {
+      throw new Error('Invalid market briefing paragraph or source');
+    }
+    const links = ids.slice(0, 4).map((id, i) => `[출처 ${i + 1}](https://www.youtube.com/watch?v=${id})`);
+    return `${text} ${links.join(' · ')}`;
+  });
+  return [
+    '## 시장 브리핑',
+    ...body,
+    `시장 브리핑 분석 영상: ${entries.length}개 (${new Set(entries.map(({ video }) => video.channel)).size}채널, 내용 확인 부족으로 제외: ${total - entries.length}개)`
+  ].join('\n\n');
+}
 
 async function summarizeVideo(video, index, total) {
   const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
@@ -404,8 +461,12 @@ function normalizeVideoMarkdown(markdown, video) {
   return repairLines.join('\n');
 }
 
-function assembleDigest(digestTitle, entries) {
+function assembleDigest(digestTitle, entries, marketBriefing) {
   const lines = [digestTitle, ''];
+  if (marketBriefing) {
+    lines.push(marketBriefing, '');
+    if (entries.length) lines.push('---', '');
+  }
   let currentChannelKey = '';
 
   for (const { video, summary } of entries) {

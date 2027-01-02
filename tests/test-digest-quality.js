@@ -111,6 +111,33 @@ test('only sourced, usable summaries reach the digest; long video recovery and l
   assert.match(fs.readFileSync(path.join(root, `output/${key}.md`), 'utf8'), /요약 성공: 3개 \| 품질 기준 미달로 제외: 6개/);
 });
 
+test('market videos become one sourced Korean briefing without individual video headings', t => {
+  const root = sandbox(t, scripts);
+  const raw = videos().slice(0, 2).map(video => ({ ...video, marketBriefing: true }));
+  write(root, `tmp/raw-${key}.json`, raw);
+  write(root, 'agents/summarizer.md', '');
+  write(root, 'config/format.md', '');
+  const draft = markdown(ids[0], 'The Investment Forecast');
+  ok(run(root, 'summarize-gemini.js', [], { GEMINI_API_KEY: 'fixture', GEMINI_YOUTUBE_FALLBACK_LIMIT: '0' }, `
+    globalThis.fetch = async (_url, request) => {
+      const { contents: [{ parts: [{ text }] }] } = JSON.parse(request.body);
+      const response = text.startsWith('Write one Korean daily market briefing')
+        ? JSON.stringify({ paragraphs: [{ text: '3.5% 기준금리에서 미국 연준의 금리 전망과 국내 수출 기업의 투자 여건을 함께 점검했다.', sources: ['${ids[0]}'] }] })
+        : ${JSON.stringify(draft)};
+      return Response.json({ candidates: [{ content: { parts: [{ text: response }] } }] });
+    };
+  `));
+  ok(run(root, 'review.js'));
+  ok(run(root, 'publish.js'));
+  const published = fs.readFileSync(path.join(root, `output/${key}.md`), 'utf8');
+  assert.match(published, /^## 시장 브리핑$/m);
+  assert.match(published, /미국 연준의 금리 전망.*https:\/\/www\.youtube\.com\/watch\?v=caption0001/);
+  assert.doesNotMatch(published, /^## \[/m);
+  assert.match(published, /시장 브리핑 분석 영상: 1개 \(1채널, 내용 확인 부족으로 제외: 1개\)/);
+  assert.match(published, /채널: 1개 \| 영상: 1개/);
+  assert.match(published, /요약 성공: 1개 \| 품질 기준 미달로 제외: 1개/);
+});
+
 test('zero fallback attempts never call the API and cannot replace a previously published digest', t => {
   const root = sandbox(t, scripts);
   write(root, `tmp/raw-${key}.json`, [videos()[1]]);
@@ -156,6 +183,30 @@ test('an unreadable Korean subtitle falls through to short-form English VTT with
   assert.equal(video.hasTranscript, true);
   assert.equal(video.transcriptSegments[2].start, '00:00:30');
   assert.doesNotMatch(video.transcript, /description must not be copied/);
+});
+
+test('daily market collection crosses tabs without inheriting the regular cap or duplicating uploads', t => {
+  const root = sandbox(t, ['collect.js']);
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  write(root, 'config/channels.txt', '@market :: filtered-word\n@regular\n');
+  write(root, 'config/market-channels.txt', '@market\n');
+  write(root, 'bin/yt-dlp', `#!/usr/bin/env node
+    const args = process.argv.slice(2);
+    const url = args.at(-1);
+    if (args.includes('--version')) console.log('fixture');
+    else if (args.includes('--dump-json')) {
+      const names = url.includes('@regular') ? ['reg1', 'reg2'] : url.endsWith('/videos') ? ['main1', 'main2'] : url.endsWith('/shorts') ? ['main2', 'short1'] : ['live1'];
+      for (const id of names) console.log(JSON.stringify({ id, title: id, upload_date: '20261231' }));
+      if (url.includes('@market')) process.exitCode = 101;
+    }
+  `);
+  fs.chmodSync(path.join(bin, 'yt-dlp'), 0o755);
+  ok(run(root, 'collect.js', ['--date', key, '--max-per-channel', '1'], { PATH: `${bin}${path.delimiter}${env.PATH}` },
+    'globalThis.fetch = async () => new Response("", {status: 404});'));
+  const raw = JSON.parse(fs.readFileSync(path.join(root, `tmp/raw-${key}.json`), 'utf8'));
+  assert.deepEqual(raw.filter(video => video.marketBriefing).map(video => video.videoId), ['main1', 'main2', 'short1', 'live1']);
+  assert.deepEqual(raw.filter(video => !video.marketBriefing).map(video => video.videoId), ['reg1']);
 });
 
 test('a backfill can be republished by its heading date instead of taking an unrelated prior day', t => {

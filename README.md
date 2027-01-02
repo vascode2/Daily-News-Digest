@@ -93,6 +93,8 @@ npm run review         # validate latest tmp/summaries-*.md
 npm run publish        # write output/ and publish to Notion if env vars are set
 ```
 
+Daily digests combine the videos, Shorts, and completed livestreams found for the market-briefing channels into one Korean briefing with source links. These channels are exempt from the daily per-channel cap. Weekly and single-channel collection keep their existing configuration.
+
 Single-channel mode ignores date and keyword filters:
 
 ```bash

@@ -35,7 +35,7 @@ concurrency:
 jobs:
   digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
@@ -159,6 +159,7 @@ jobs:
           name: digest-tmp-${{ github.run_number }}
           path: |
             tmp/raw-*.json
+            tmp/market-coverage-*.json
             tmp/summaries-*.md
             tmp/review-report-*.json
             tmp/notify-*.json
