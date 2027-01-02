@@ -226,7 +226,7 @@ async function summarizeMarket(entries, total) {
   }));
   const prompt = `Write one Korean daily market briefing using all of the grounded video summaries below.
 Return JSON only: {"paragraphs":[{"text":"Korean prose", "sources":["video ID"]}]}.
-Combine the two channels across topics instead of listing videos. Write up to five substantive paragraphs (aim for 3–5 when there is sufficient material). Merge repeated coverage without losing important figures, causal reasoning, or disagreements. Prioritize the Fed, US economy and stocks, then meaningful developments in Korea and other economies, rates, currencies, and global stock markets. Do not force topics without source evidence. Clearly distinguish confirmed facts from forecasts, speaker opinions, and unresolved disagreements. Use Korean even for English sources. Each paragraph must cite supporting IDs from the evidence. No headings, lists, raw links, or claims outside the evidence.
+Combine all channels across topics instead of listing videos. Write up to five substantive paragraphs (aim for 3–5 when there is sufficient material). Merge repeated coverage without losing important figures, causal reasoning, or disagreements. Prioritize the Fed, US economy and stocks, then meaningful developments in Korea and other economies, rates, currencies, and global stock markets. Do not force topics without source evidence. Clearly distinguish confirmed facts from forecasts, speaker opinions, and unresolved disagreements. Write all prose in Korean, even for English sources. Each paragraph must cite supporting IDs from the evidence. No headings, lists, raw links, or claims outside the evidence.
 
 Evidence:
 ${JSON.stringify(evidence)}`;
@@ -234,15 +234,17 @@ ${JSON.stringify(evidence)}`;
   if (!Array.isArray(paragraphs) || !paragraphs.length || paragraphs.length > 5) {
     throw new Error('Invalid market briefing paragraph count');
   }
-  const validIds = new Set(evidence.map(({ id }) => id));
+  const sourceTitles = new Map(entries.map(({ video, summary }) => [
+    video.videoId, normalizeHeadingTitle(extractVideoTitle(summary))
+  ]));
   const body = paragraphs.map(paragraph => {
     const text = String(paragraph?.text || '').replace(/\s+/g, ' ').trim();
     const ids = [...new Set(Array.isArray(paragraph?.sources) ? paragraph.sources : [])];
     if (!/[가-힣]/.test(text) || /^(?:[#>]|[*-]\s|\d+\.\s)|https?:\/\//.test(text) ||
-        !ids.length || ids.some(id => !validIds.has(id))) {
+        !ids.length || ids.some(id => !sourceTitles.has(id))) {
       throw new Error('Invalid market briefing paragraph or source');
     }
-    const links = ids.slice(0, 4).map((id, i) => `[출처 ${i + 1}](https://www.youtube.com/watch?v=${id})`);
+    const links = ids.slice(0, 4).map(id => `[${sourceTitles.get(id)}](https://www.youtube.com/watch?v=${id})`);
     return `${text} ${links.join(' · ')}`;
   });
   return [
@@ -367,7 +369,7 @@ function detectSpokenLanguage(video) {
 }
 
 function extractVideoTitle(markdown) {
-  const match = String(markdown || '').match(/^##\s+\[([^\]]+)\]\(/m);
+  const match = String(markdown || '').match(/^## \[([^\n]+)\]\(https:\/\/www\.youtube\.com\/watch\?v=[\w-]+\)$/m);
   return match ? match[1].trim() : '';
 }
 
@@ -390,7 +392,7 @@ function titleFallback(video, language) {
 
 function replaceVideoTitle(markdown, title) {
   const safeTitle = normalizeHeadingTitle(title);
-  return String(markdown || '').replace(/^##\s+\[[^\]]+\]\(([^)]+)\)/m, `## [${safeTitle}]($1)`);
+  return String(markdown || '').replace(/^## \[[^\n]+\]\((https:\/\/www\.youtube\.com\/watch\?v=[\w-]+)\)$/m, (_, url) => `## [${safeTitle}](${url})`);
 }
 
 async function enforceTitleLanguage(markdown, video, prompt, label, spokenLanguage) {

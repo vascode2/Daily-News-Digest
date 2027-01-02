@@ -1,3 +1,7 @@
 # Daily market briefing, without per-channel video caps
+# Optional playlist scope: @channel :: playlist ID
 @한경글로벌마켓
 @연합뉴스경제TV
+@federalreserve
+@Fedguy12
+@markets :: PLGaYlBJIOoa-qaI1saEniG3cR9V0Mu-PE

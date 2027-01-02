@@ -21,7 +21,7 @@ export function summaryQualityIssue(markdown, { videoId, title, duration }, seen
   const displayedTitle = markdown.match(/^## \[([^\n]+)\]\(https:\/\/www\.youtube\.com\/watch\?v=([\w-]+)\)$/m);
   if (displayedTitle?.[2] !== videoId || !displayedTitle) return 'Missing valid video heading';
   if (displayedTitle[1] === 'Video Summary' || (!/[가-힣]/.test(`${displayedTitle[1]} ${title || ''}`) &&
-      displayedTitle[1] !== normalizeHeadingTitle(title))) {
+      normalizeHeadingTitle(displayedTitle[1]) !== normalizeHeadingTitle(title))) {
     return 'Video heading must use Korean or the original English title';
   }
 

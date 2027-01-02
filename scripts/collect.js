@@ -169,10 +169,11 @@ const channels = mode === 'channel'
 if (mode === 'multi' && startStr === endStr) {
   const marketHandles = fs.readFileSync(path.join(ROOT, 'config', 'market-channels.txt'), 'utf8')
     .split('\n').map(parseChannelLine).filter(Boolean);
-  for (const { handle } of marketHandles) {
+  for (const { handle, requiredKeywords: [playlistId] } of marketHandles) {
     const existing = channels.find(entry => entry.handle === handle);
-    if (existing) Object.assign(existing, { marketBriefing: true, requiredKeywords: [] });
-    else channels.push({ handle, marketBriefing: true, requiredKeywords: [] });
+    const marketEntry = { handle, marketBriefing: true, playlistId, requiredKeywords: [] };
+    if (existing) Object.assign(existing, marketEntry);
+    else channels.push(marketEntry);
   }
 }
 
@@ -278,7 +279,8 @@ async function fetchChannel(channelEntry) {
     '--ignore-no-formats-error',
     ...youtubeClientArgs,
     ...(marketBriefing
-      ? tabUrl.endsWith('/streams') ? ['--playlist-end', '150'] : ['--dateafter', startStrYtdlp, '--break-on-reject']
+      ? channelEntry.playlistId || tabUrl.endsWith('/streams')
+        ? ['--playlist-end', '150'] : ['--dateafter', startStrYtdlp, '--break-on-reject']
       : ['--playlist-end', String(PLAYLIST_END)]),
     '--ignore-errors',
     '--no-warnings',
@@ -287,8 +289,11 @@ async function fetchChannel(channelEntry) {
 
   if (marketBriefing) {
     const byId = new Map();
-    for (const tab of ['videos', 'shorts', 'streams']) {
-      const tabUrl = `https://www.youtube.com/${handle}/${tab}`;
+    const tabs = channelEntry.playlistId ? ['playlist'] : ['videos', 'shorts', 'streams'];
+    for (const tab of tabs) {
+      const tabUrl = tab === 'playlist'
+        ? `https://www.youtube.com/playlist?list=${encodeURIComponent(channelEntry.playlistId)}`
+        : `https://www.youtube.com/${handle}/${tab}`;
       let result = await fetchList(cookieArgs, tabUrl);
       if (cookieArgs.length && result.status !== 101 && !result.stdout.trim()) result = await fetchList([], tabUrl);
       if (result.status !== 0 && result.status !== 101) {
@@ -310,13 +315,13 @@ async function fetchChannel(channelEntry) {
           // Ignore non-JSON yt-dlp output.
         }
       }
-      if (undated || (tab === 'streams' && scanned >= 150 && !reachedOlder)) {
+      if (undated || ((tab === 'streams' || tab === 'playlist') && scanned >= 150 && !reachedOlder)) {
         marketIncomplete = true;
         push(`  ⚠️  ${handle}/${tab}: complete date coverage could not be confirmed`);
       }
     }
     // RSS supplies recent uploads if yt-dlp could not resolve their dates.
-    for (const video of await fetchRssVideos(handle, push)) {
+    for (const video of channelEntry.playlistId ? [] : await fetchRssVideos(handle, push)) {
       if (byId.has(video.id) || video.upload_date !== startStrYtdlp) continue;
       const info = await fetchVideoInfoDict(`https://www.youtube.com/watch?v=${video.id}`, cookieArgs);
       if (info) byId.set(video.id, { ...video, ...info, upload_date: info.upload_date || video.upload_date });
